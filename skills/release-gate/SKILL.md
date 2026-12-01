@@ -1,6 +1,6 @@
 ---
 name: release-gate
-description: Validate release readiness against active Wiki constraints and emit a structured release-gate/1.0 artifact.
+description: "【发布门禁检查：对照知识库约束验证发布就绪度】Validate release readiness against active Wiki constraints and emit a structured release-gate/1.0 artifact."
 argument-hint: "--environment <production|staging|...> --artifact-sha256 <sha256:...> [--query <text>]"
 version: 0.2.0
 session-mode: run
