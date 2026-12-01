@@ -25,11 +25,15 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 
 安装后重开 OMP，在项目目录即可使用以下 3 个入口命令（输入命令加空格可看子命令补全）：
 
-| 在 OMP 输入 | 用途 |
-| --- | --- |
-| `/evolve-init` | 项目接入总入口：纯本地一键初始化（默认 `.evolve/skills/`，可按需补 `.gitignore`、建本机软链接、写含无 CLI 守卫的 `AGENTS.md`）；子命令支持 `openviking [status]`、`ignore [check\|apply]`、`link [apply\|status\|remove]`、`migrate [旧目录]`。 |
-| `/evolve-status` | 查看当前项目的 Session、最近 Run、Skill 安装与 OpenViking 配置状态。 |
-| `/evolve-experience` | 管理个人跨项目经验库（`enable` / `pending` / `review` / `publish` / `search`）。 |
+| 命令 | 子命令 | 用途 |
+| --- | --- | --- |
+| `/evolve-init` | *（无参）* | 纯本地一键初始化（默认 `.evolve/skills/`，依次引导 `.gitignore`、本机软链接与含无 CLI 守卫的 `AGENTS.md`）。 |
+| | `openviking [status]` | 接入 OpenViking 远端项目同步；加 `status` 查看同步与远端版本状态。 |
+| | `ignore [check\|apply]` | 检查或补齐仓库根 `.gitignore`（忽略 `.evolve/*` 运行产物，放行配置与 Skill / Agent）。 |
+| | `link [apply\|status\|remove] [宿主]` | 建立、查看或移除本机宿主软链接并写入 `.git/info/exclude`，不干扰未装工具的同事。 |
+| | `migrate [旧目录]` | 预览并导入 Maestro Flow 旧版知识到当前项目 Wiki。 |
+| `/evolve-status` | — | 查看当前项目的 Session、最近 Run、Skill 安装与 OpenViking 配置状态。 |
+| `/evolve-experience` | `enable` / `pending` / `review` / `publish` / `search` | 管理个人跨项目经验库（开启采集、审阅、发布与检索）。 |
 
 ### 日常与进阶
 
