@@ -33,7 +33,10 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 | | `link [apply\|status\|remove] [宿主]` | 建立、查看或移除本机宿主软链接并写入 `.git/info/exclude`，不干扰未装工具的同事。 |
 | | `migrate [旧目录]` | 预览并导入 Maestro Flow 旧版知识到当前项目 Wiki。 |
 | `/evolve-status` | — | 查看当前项目的 Session、最近 Run、Skill 安装与 OpenViking 配置状态。 |
-| `/evolve-experience` | `enable` / `pending` / `review` / `publish` / `search` | 管理个人跨项目经验库（开启采集、审阅、发布与检索）。 |
+| `/evolve-experience` | `enable` / `disable` | 开启或停止当前仓库的个人经验采集（仅改本机配置，不自动发布）。 |
+| | `status` / `pending` | 查看个人经验库状态，或列出待发布候选及其 ID。 |
+| | `review <ID>` / `publish <ID...>` | 预览指定候选，确认后发布到个人经验库。 |
+| | `search <领域> <版本> <关键词>` / `get` | 检索已发布经验，或按领域、版本和 ID 读取正文。 |
 
 ### 日常与进阶
 
