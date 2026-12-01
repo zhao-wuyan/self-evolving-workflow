@@ -972,16 +972,34 @@ test('OMP /evolve-init update previews project changes, warns on dirty trees, co
   assert.equal(confirmCalls.length, 0);
   assert.match(output, /已是随包最新版本/);
 
-  // 4. 修改 Skill 且添加退役包后：先预览+未提交提醒，取消则不修改文件。
+  // 4. 模拟迁移前 .evolve/install-manifest.json 残留 .agents/skills 旧记录，修改 Skill 且添加退役包后：
+  // 预览只包含 .evolve/skills/、跳过软链接 .agents/skills/，并提示未提交改动；取消则不修改文件。
+  const manifestPath = join(f.root, '.evolve/install-manifest.json');
+  const manifestData = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const linkedSkillsDir = join(f.root, '.agents', 'skills');
+  manifestData.targets[linkedSkillsDir] = {
+    ...manifestData.targets[join(f.root, '.evolve', 'skills')],
+    host: 'agy',
+    skills_dir: linkedSkillsDir,
+    agents_dir: join(f.root, '.agents', 'agents'),
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifestData, null, 2) + '\n', 'utf8');
+
   const skillFile = join(f.root, '.evolve/skills/ew-knowledge/SKILL.md');
   const originalSkill = readFileSync(skillFile, 'utf8');
   writeFileSync(skillFile, originalSkill + '\n<!-- local edit -->\n', 'utf8');
   f.write('.evolve/skills/team-swarm/SKILL.md', '---\nname: team-swarm\n---\n');
 
+  // 显式指定软链接宿主 agy 时直接提示跳过软链接。
+  await initHandler('update agy', ctx);
+  assert.equal(confirmCalls.length, 0);
+  assert.match(output, /本地软链接目录/);
+
   confirmAnswer = false;
   await initHandler('update', ctx);
   assert.equal(confirmCalls.length, 1);
   assert.match(confirmCalls[0].body, /\.evolve\/skills\//);
+  assert.doesNotMatch(confirmCalls[0].body, /\.agents\/skills\//);
   assert.match(confirmCalls[0].body, /ew-knowledge/);
   assert.match(confirmCalls[0].body, /team-swarm/);
   assert.match(confirmCalls[0].body, /未提交改动/);

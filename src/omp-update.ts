@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './common.js';
@@ -74,6 +74,10 @@ function detectDirtyPaths(root: string, dirs: string[]): string[] {
   }
 }
 
+function isSymlink(path: string): boolean {
+  return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
 export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Promise<void> {
   const parsed = parseUpdateArgs(rest);
   if (parsed.help) {
@@ -87,8 +91,11 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
 
   const root = realpathSync(ctx.cwd);
   const status = installStatus(root, { scope: 'project', ...(parsed.host ? { host: parsed.host } : {}) });
+  const symlinkedTargets = status.targets.filter(target => isSymlink(target.skills_dir) || isSymlink(target.agents_dir));
   const installedSkillTargets = status.targets.filter(target =>
     resolve(target.skills_dir) !== bundledSkillsSource
+    && !isSymlink(target.skills_dir)
+    && !isSymlink(target.agents_dir)
     && (target.manifest_recorded || target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
   );
   const plugins = pluginStatus(root, { scope: 'project' });
@@ -98,6 +105,11 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
   );
 
   if (!installedSkillTargets.length && !installedPluginTargets.length) {
+    if (symlinkedTargets.length) {
+      const dirs = symlinkedTargets.map(item => displayRel(root, item.skills_dir)).join('、');
+      ctx.ui.notify(`${dirs} 是本地软链接目录，无需单独更新；请直接运行 /evolve-init update 更新真实源目录。`, 'info');
+      return;
+    }
     const hint = parsed.host
       ? `当前项目未检测到宿主 "${parsed.host}" 的已安装目录；如需首次安装请运行 /evolve-init。`
       : '当前项目尚未安装 Evolve Skills；请先运行 /evolve-init（或 /evolve-init openviking）进行初始化。';
