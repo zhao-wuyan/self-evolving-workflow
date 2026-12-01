@@ -5,6 +5,9 @@
 /.evolve/*
 !/.evolve/openviking.json
 !/.evolve/evolution.json
+!/.evolve/skills/
+/.evolve/skills/*
+!/.evolve/skills/fork-upstream-release/
 /.agent-memory/
 /.codegraph*/
 /.workflow/
