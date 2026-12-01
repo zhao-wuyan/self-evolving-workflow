@@ -1,16 +1,9 @@
 import { InputError } from './common.js';
-import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
+import type { OmpCommandContext } from './omp-contract.js';
 import { installHosts } from './workflow-install.js';
-import { manageSkillLinks, type SkillLinkAction, type SkillLinkResult } from './workflow-link.js';
+import { type SkillLinkAction, type SkillLinkResult } from './workflow-link.js';
 
-const usage = '/evolve-link [apply|status|remove|help] [agy|omp|claude|codex|all]';
-
-const subcommands = [
-  { value: 'apply', label: 'apply', description: '建立本机宿主软链接并写入 .git/info/exclude（默认）' },
-  { value: 'status', label: 'status', description: '查看当前仓库本地软链接与 .git/info/exclude 状态' },
-  { value: 'remove', label: 'remove', description: '移除本机软链接并清理 .git/info/exclude' },
-  { value: 'help', label: 'help', description: '查看用法' },
-];
+const usage = '/evolve-init link [apply|status|remove|help] [agy|omp|claude|codex|all]';
 
 export const linkHostChoices: ReadonlyArray<{ label: string; host: string }> = [
   { label: '链接到 .agents/（推荐：OMP / Antigravity / Codex / Claude 通用）', host: 'agy' },
@@ -47,7 +40,7 @@ export function formatSkillLinkSummary(result: SkillLinkResult): string {
   return lines.join('\n');
 }
 
-async function selectLinkHost(action: SkillLinkAction, ctx: OmpCommandContext): Promise<string | undefined> {
+export async function selectLinkHost(action: SkillLinkAction, ctx: OmpCommandContext): Promise<string | undefined> {
   if (typeof ctx.ui.select === 'function') {
     const title = action === 'remove' ? '选择要移除本地软链接的宿主' : '选择要建立本地软链接的宿主';
     const picked = await ctx.ui.select(title, linkHostChoices.map(item => item.label));
@@ -57,7 +50,7 @@ async function selectLinkHost(action: SkillLinkAction, ctx: OmpCommandContext): 
   return 'agy';
 }
 
-function parseLinkArgs(raw: string): { action: SkillLinkAction | 'help'; host?: string } {
+export function parseLinkArgs(raw: string): { action: SkillLinkAction | 'help'; host?: string } {
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return { action: 'apply' };
   const first = tokens[0].toLowerCase();
@@ -74,34 +67,4 @@ function parseLinkArgs(raw: string): { action: SkillLinkAction | 'help'; host?: 
       : (() => { throw new InputError(usage); })();
   if (tokens.length > 2) throw new InputError(usage);
   return { action, host: tokens[1] };
-}
-
-export function registerOmpLink(api: OmpExtensionApi) {
-  api.registerCommand('evolve-link', {
-    description: 'Self-Evolving Workflow：建立或清理本地宿主软链接（.evolve/skills 与 .evolve/agents）并维护 .git/info/exclude',
-    getArgumentCompletions: prefix => {
-      const trimmed = prefix.trimStart();
-      if (/\s/.test(trimmed)) return null;
-      return subcommands.filter(item => item.value.startsWith(trimmed));
-    },
-    handler: async (args, ctx) => {
-      if (!ctx.hasUI) throw new InputError('请在交互式 OMP 会话中运行 /evolve-link');
-      try {
-        const parsed = parseLinkArgs(args);
-        if (parsed.action === 'help') {
-          ctx.ui.notify(`${usage}\n将项目内 .evolve/skills（与 .evolve/agents）软链接到本机宿主目录并自动写入 .git/info/exclude，不影响未使用 Evolve 的同事。`, 'info');
-          return;
-        }
-        const host = parsed.host ?? (parsed.action === 'status' ? undefined : await selectLinkHost(parsed.action, ctx));
-        if (parsed.action !== 'status' && !host) {
-          ctx.ui.notify('已取消，未修改本地软链接。', 'info');
-          return;
-        }
-        const result = manageSkillLinks(ctx.cwd, parsed.action, { host });
-        ctx.ui.notify(formatSkillLinkSummary(result), 'info');
-      } catch (error) {
-        ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
-      }
-    },
-  });
 }

@@ -1,0 +1,367 @@
+import { realpathSync } from 'node:fs';
+import { InputError } from './common.js';
+import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
+import { formatSkillLinkSummary, linkHostChoices, parseLinkArgs, selectLinkHost } from './omp-link.js';
+import { handleOmpMigration } from './omp-migrate.js';
+import { handleOmpOpenViking } from './omp-openviking.js';
+import { gitText } from './openviking/git.js';
+import { inspectInitSkillRoots, type OpenVikingSkillTarget } from './openviking/lifecycle.js';
+import { manageEvolveIgnore } from './workflow-ignore.js';
+import { installSkills, projectInstructionPlan, provisionProjectInstructions, type ProjectInstallHost } from './workflow-install.js';
+import { manageSkillLinks } from './workflow-link.js';
+import { workflowHead } from './workflow-skills.js';
+
+const commandName = 'evolve-init';
+const usage = `/${commandName} [openviking [status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+
+const topCompletions = [
+  { value: 'openviking', label: 'openviking [status]', description: '初始化或查看 OpenViking 项目资产同步' },
+  { value: 'ignore', label: 'ignore [check|apply]', description: '检查或补齐仓库根 .gitignore 忽略规则' },
+  { value: 'link', label: 'link [apply|status|remove] [宿主]', description: '建立、查看或移除本机宿主软链接与 .git/info/exclude' },
+  { value: 'migrate', label: 'migrate [旧目录]', description: '预览并导入 Maestro Flow 旧版知识' },
+  { value: 'help', label: 'help', description: '查看用法' },
+] as const;
+
+const openvikingCompletions = [
+  { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步（默认）' },
+  { value: 'openviking status', label: 'status', description: '查看 OpenViking 连接与远端资产状态' },
+] as const;
+
+const ignoreCompletions = [
+  { value: 'ignore check', label: 'check', description: '只检查缺少的忽略规则，不写入' },
+  { value: 'ignore apply', label: 'apply', description: '补齐仓库根 .gitignore（默认）' },
+] as const;
+
+const linkCompletions = [
+  { value: 'link apply', label: 'apply', description: '建立本机宿主软链接并写入 .git/info/exclude（默认）' },
+  { value: 'link status', label: 'status', description: '查看本机软链接与 .git/info/exclude 状态' },
+  { value: 'link remove', label: 'remove', description: '移除受管软链接并清理 .git/info/exclude' },
+] as const;
+
+export interface SkillDirChoice {
+  label: string;
+  target: OpenVikingSkillTarget;
+  dir: string;
+  agentsDir: string;
+}
+
+export interface SelectedSkillTarget {
+  target: OpenVikingSkillTarget | undefined;
+  dir: string;
+  agentsDir?: string;
+  reused: boolean;
+}
+
+export interface LocalInitPostStepResult {
+  ignoreStatus?: string;
+  linkStatus?: string;
+  instructionsStatus?: string;
+}
+
+export const skillDirChoices: ReadonlyArray<SkillDirChoice> = [
+  {
+    label: '.evolve/skills/（推荐：独立隐藏目录，不干扰未安装 Evolve 的同事，可按需本地软链接）',
+    target: 'evolve',
+    dir: '.evolve/skills/',
+    agentsDir: '.evolve/agents/',
+  },
+  {
+    label: '.agents/skills/（OMP / Antigravity / Codex / Claude 跨宿主通用）',
+    target: 'agy',
+    dir: '.agents/skills/',
+    agentsDir: '.agents/agents/',
+  },
+  {
+    label: '.omp/skills/（仅 OMP 项目专属）',
+    target: 'omp',
+    dir: '.omp/skills/',
+    agentsDir: '.omp/agents/',
+  },
+  {
+    label: 'skills/（通用项目根目录）',
+    target: 'generic',
+    dir: 'skills/',
+    agentsDir: 'agents/',
+  },
+];
+
+export async function chooseSkillTarget(
+  root: string,
+  base: string | undefined,
+  ctx: OmpCommandContext,
+): Promise<SelectedSkillTarget | undefined> {
+  const existingRoots = base ? inspectInitSkillRoots(root, base) : [];
+  if (existingRoots.length > 1) {
+    throw new InputError('OPENVIKING_MULTIPLE_SKILL_ROOTS: ' + existingRoots.join(', '));
+  }
+  if (existingRoots.length === 1) {
+    const dir = `${existingRoots[0]}/`;
+    const matched = skillDirChoices.find(item => item.dir === dir);
+    return { target: matched?.target, dir, agentsDir: matched?.agentsDir, reused: true };
+  }
+  if (typeof ctx.ui.select === 'function') {
+    const picked = await ctx.ui.select(
+      '选择项目工作流 Skills 安装目录',
+      skillDirChoices.map(item => item.label),
+    );
+    if (!picked) return undefined;
+    const choice = skillDirChoices.find(item => item.label === picked);
+    if (!choice) throw new InputError('未知的 Skills 安装目录选项');
+    return { target: choice.target, dir: choice.dir, agentsDir: choice.agentsDir, reused: false };
+  }
+  const fallback = skillDirChoices[0];
+  return { target: fallback.target, dir: fallback.dir, agentsDir: fallback.agentsDir, reused: false };
+}
+
+export async function maybeApplyProjectIgnore(root: string, ctx: OmpCommandContext): Promise<string> {
+  try {
+    const checked = manageEvolveIgnore(root, 'check');
+    if (checked.status === 'up_to_date') return '规则已齐全（未修改）';
+    const confirmed = await ctx.ui.confirm(
+      '顺手补齐仓库根 .gitignore 的 Evolve 忽略规则？',
+      [
+        `目标文件：${checked.gitignore_path}`,
+        `将补充：${checked.missing.join('、')}`,
+        '仅忽略本地运行产物（数据库、索引、运行日志），保留 .evolve/skills/、.evolve/agents/ 与 OpenViking 配置。',
+      ].join('\n'),
+    );
+    if (!confirmed) return '暂未修改（后续可运行 /evolve-init ignore）';
+    manageEvolveIgnore(root, 'apply');
+    return '已补齐 .gitignore（本地未提交）';
+  } catch (error) {
+    return `未修改（${error instanceof Error ? error.message : String(error)}）`;
+  }
+}
+
+export async function maybeLinkLocalHosts(
+  root: string,
+  skillsRoot: string | undefined,
+  ctx: OmpCommandContext,
+): Promise<string | undefined> {
+  if (skillsRoot !== '.evolve/skills' && skillsRoot !== 'skills') return undefined;
+  let host: string | undefined;
+  if (typeof ctx.ui.select === 'function') {
+    const skipLabel = '暂不建立软链接（后续可运行 /evolve-init link）';
+    const picked = await ctx.ui.select(
+      `顺手为 ${skillsRoot}/ 建立本机宿主软链接并写入 .git/info/exclude？`,
+      [skipLabel, ...linkHostChoices.map(item => item.label)],
+    );
+    if (!picked || picked === skipLabel) return '暂未建立（后续可运行 /evolve-init link）';
+    host = linkHostChoices.find(item => item.label === picked)?.host;
+  } else {
+    const confirmed = await ctx.ui.confirm(
+      `顺手为 ${skillsRoot}/ 建立本机宿主软链接（.agents/）并写入 .git/info/exclude？`,
+      [
+        '仅在本机创建软链接并写入 .git/info/exclude，不会提交到 Git，不影响同事。',
+        '后续也可随时运行 /evolve-init link 或 evolve skill link 管理。',
+      ].join('\n'),
+    );
+    if (!confirmed) return '暂未建立（后续可运行 /evolve-init link）';
+    host = 'agy';
+  }
+  if (!host) return '暂未建立（后续可运行 /evolve-init link）';
+  try {
+    const linked = manageSkillLinks(root, 'apply', { host });
+    const created = linked.entries
+      .filter(item => item.status === 'linked' || item.status === 'kept')
+      .map(item => item.link_path);
+    const note = linked.warnings.length ? `；${linked.warnings.join('；')}` : '';
+    return created.length
+      ? `已链接 ${created.join('、')}（已写入 .git/info/exclude${note}）`
+      : `未新增链接${note}`;
+  } catch (error) {
+    return `未建立（${error instanceof Error ? error.message : String(error)}）`;
+  }
+}
+
+export async function maybeProvisionInstructions(
+  root: string,
+  skillsRoot: string | undefined,
+  ctx: OmpCommandContext,
+): Promise<string> {
+  const plan = projectInstructionPlan(root, skillsRoot ?? 'evolve');
+  if (!plan.needs_provision) return '已有引导规则（未修改）';
+  const fileName = plan.path.endsWith('CLAUDE.md') ? 'CLAUDE.md' : 'AGENTS.md';
+  const confirmed = await ctx.ui.confirm(
+    `顺手补齐项目根 ${fileName} 的 Evolve 引导规则？`,
+    [
+      `目标文件：${plan.path}`,
+      '仅写入/更新 <!-- evolve:instructions:start/end --> 受管区块，保留文件原有自定义内容。',
+      '规则已内置无 CLI 守卫：未安装 Evolve CLI 或插件的同事会自动跳过，不会报错。',
+      '仅写入本地工作区；确认后可随仓库提交。',
+    ].join('\n'),
+  );
+  if (!confirmed) return `暂未写入（后续可运行 evolve skill install 补齐 ${fileName}）`;
+  const result = provisionProjectInstructions(root, skillsRoot ?? 'evolve');
+  return result.status === 'updated' ? `已补齐 ${fileName} 受管区块（本地未提交）` : '已有引导规则（未修改）';
+}
+
+export async function runLocalInitPostSteps(
+  root: string,
+  skillsRoot: string | undefined,
+  ctx: OmpCommandContext,
+): Promise<LocalInitPostStepResult> {
+  const ignoreStatus = await maybeApplyProjectIgnore(root, ctx);
+  const linkStatus = await maybeLinkLocalHosts(root, skillsRoot, ctx);
+  const instructionsStatus = await maybeProvisionInstructions(root, skillsRoot, ctx);
+  return { ignoreStatus, linkStatus, instructionsStatus };
+}
+
+function tryWorkflowHead(root: string): string | undefined {
+  try {
+    return workflowHead(root);
+  } catch {
+    return undefined;
+  }
+}
+
+function installHostForTarget(target: OpenVikingSkillTarget | undefined): ProjectInstallHost | undefined {
+  if (!target || target === 'generic') return undefined;
+  return target;
+}
+
+function handleIgnoreSubcommand(rest: string, ctx: OmpCommandContext): void {
+  const action = rest.trim() || 'apply';
+  if (action === 'help' || action === '--help' || action === '-h') {
+    ctx.ui.notify('/evolve-init ignore [check|apply]\ncheck 只检查不写入；apply 补齐仓库根 .gitignore（默认）。', 'info');
+    return;
+  }
+  if (action !== 'check' && action !== 'apply') {
+    throw new InputError('/evolve-init ignore [check|apply]');
+  }
+  const result = manageEvolveIgnore(ctx.cwd, action);
+  const outcome = result.status === 'up_to_date'
+    ? '规则已齐全，未修改。'
+    : `${result.status === 'missing' ? '缺少规则（未写入）' : '已补齐规则'}：\n${result.missing.join('\n')}`;
+  const warning = result.tracked.length
+    ? `\n以下目录中有已被 Git 跟踪的文件，忽略规则不会取消跟踪：${result.tracked.join('、')}`
+    : '';
+  ctx.ui.notify(`${result.gitignore_path}\n${outcome}${warning}`, 'info');
+}
+
+async function handleLinkSubcommand(rest: string, ctx: OmpCommandContext): Promise<void> {
+  const parsed = parseLinkArgs(rest);
+  if (parsed.action === 'help') {
+    ctx.ui.notify('/evolve-init link [apply|status|remove] [agy|omp|claude|codex|all]\n将 .evolve/skills（与 .evolve/agents）软链接到本机宿主目录并自动写入 .git/info/exclude。', 'info');
+    return;
+  }
+  const host = parsed.host ?? (parsed.action === 'status' ? undefined : await selectLinkHost(parsed.action, ctx));
+  if (parsed.action !== 'status' && !host) {
+    ctx.ui.notify('已取消，未修改本地软链接。', 'info');
+    return;
+  }
+  const result = manageSkillLinks(ctx.cwd, parsed.action, { host });
+  ctx.ui.notify(formatSkillLinkSummary(result), 'info');
+}
+
+function completionsFor(prefix: string) {
+  const trimmed = prefix.trimStart();
+  if (trimmed.startsWith('openviking ')) {
+    return openvikingCompletions.filter(item => item.value.startsWith(trimmed));
+  }
+  if (trimmed.startsWith('ignore ')) {
+    return ignoreCompletions.filter(item => item.value.startsWith(trimmed));
+  }
+  if (trimmed.startsWith('link ')) {
+    return linkCompletions.filter(item => item.value.startsWith(trimmed));
+  }
+  if (/\s/.test(trimmed)) return null;
+  return topCompletions.filter(item => item.value.startsWith(trimmed));
+}
+
+export function registerOmpInit(api: OmpExtensionApi) {
+  api.registerCommand(commandName, {
+    description: '项目初始化与接入总入口（本地初始化、openviking、ignore、link、migrate）',
+    getArgumentCompletions: completionsFor,
+    handler: async (args, ctx) => {
+      if (ctx.agent && ctx.agent.kind !== 'main') return;
+      if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行 /evolve-init，或使用 evolve CLI');
+      try {
+        const input = args.trim();
+        if (input === 'help' || input === '--help' || input === '-h') {
+          ctx.ui.notify([
+            `用法：${usage}`,
+            '',
+            '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
+            '  /evolve-init openviking [init|status]        初始化或查看 OpenViking 项目资产同步',
+            '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
+            '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
+            '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',
+          ].join('\n'), 'info');
+          return;
+        }
+        if (input === 'openviking' || input.startsWith('openviking ')) {
+          await handleOmpOpenViking(input.slice('openviking'.length), ctx);
+          return;
+        }
+        if (input === 'ignore' || input.startsWith('ignore ')) {
+          handleIgnoreSubcommand(input.slice('ignore'.length), ctx);
+          return;
+        }
+        if (input === 'link' || input.startsWith('link ')) {
+          await handleLinkSubcommand(input.slice('link'.length), ctx);
+          return;
+        }
+        if (input === 'migrate' || input.startsWith('migrate ')) {
+          await handleOmpMigration(input.slice('migrate'.length), ctx);
+          return;
+        }
+        if (input) throw new InputError(usage);
+
+        const root = realpathSync(ctx.cwd);
+        if (realpathSync(gitText(root, ['rev-parse', '--show-toplevel'])) !== root) {
+          throw new InputError('请从项目 Git 根目录运行此命令');
+        }
+
+        const base = tryWorkflowHead(root);
+        const choice = await chooseSkillTarget(root, base, ctx);
+        if (!choice) {
+          ctx.ui.notify('已取消，未初始化项目。', 'info');
+          return;
+        }
+
+        const skillsRoot = choice.dir.replace(/\/$/, '');
+        const isPluginReuse = choice.reused && !choice.target && skillsRoot !== 'skills';
+        const effect = isPluginReuse
+          ? `检测到已有插件目录 ${choice.dir}，将保留现有 Skill 文件，仅继续执行本地 .gitignore、软链接与引导检查。`
+          : choice.reused
+            ? `将在已有目录 ${choice.dir} 中补齐缺失的随包 Skills（不覆盖本地修改），仅写入工作区，不自动提交 Git。`
+            : `将安装项目 Skills 到 ${choice.dir}（Agents 到 ${choice.agentsDir ?? '.evolve/agents/'}），仅写入工作区，不自动提交 Git。`;
+
+        if (!await ctx.ui.confirm('确认纯本地初始化 Evolve 项目工作流？', [
+          `项目：${root}`,
+          `Skills 目录：${choice.dir}${choice.reused ? '（复用已有目录）' : ''}`,
+          '',
+          effect,
+        ].join('\n'))) {
+          ctx.ui.notify('已取消，未初始化项目。', 'info');
+          return;
+        }
+
+        const installed = isPluginReuse
+          ? undefined
+          : installSkills(root, [], installHostForTarget(choice.target));
+
+        const post = await runLocalInitPostSteps(root, skillsRoot, ctx);
+        const installLine = !installed
+          ? '已复用现有插件目录'
+          : `新增 ${installed.installed.length} 个、保留 ${installed.kept.length} 个`;
+
+        const lines = [
+          '本地项目初始化完成',
+          '',
+          `• Skills 目录：${choice.dir}（${installLine}）`,
+          ...(choice.agentsDir ? [`• Agents 目录：${choice.agentsDir}`] : []),
+          ...(post.ignoreStatus ? [`• 忽略规则：${post.ignoreStatus}`] : []),
+          ...(post.linkStatus ? [`• 本地软链接：${post.linkStatus}`] : []),
+          ...(post.instructionsStatus ? [`• 引导规则：${post.instructionsStatus}`] : []),
+          '',
+          '下一步：检查变更后提交到 Git；后续如需接入 OpenViking 同步，可直接运行 /evolve-init openviking。',
+        ];
+        ctx.ui.notify(lines.join('\n'), 'info');
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+      }
+    },
+  });
+}

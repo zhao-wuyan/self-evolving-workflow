@@ -423,7 +423,8 @@ test('OMP OpenViking initialization failures explain recovery without altering u
     confirm: async () => true,
     notify(message, level) { assert.equal(level, 'error'); output = message; },
   } });
-  const { handler } = h.commands['evolve-openviking'];
+  const { handler: initHandler } = h.commands['evolve-init'];
+  const handler = (arg, c) => initHandler(arg ? `openviking ${arg}` : 'openviking', c);
   const before = f.git('rev-parse', 'HEAD');
   f.write('user-note.txt', 'User staged content'); f.git('add', 'user-note.txt');
   await handler('init', h.ctx);
@@ -469,7 +470,8 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
   f.evolve('kb', 'import', '--project', 'legacy-project', '--apply');
   const h = harness(f.root);
   f.dispose(() => closeHarnesses(f.root));
-  const { handler } = h.commands['evolve-openviking'];
+  const { handler: initHandler } = h.commands['evolve-init'];
+  const handler = (arg, c) => initHandler(arg ? `openviking ${arg}` : 'openviking', c);
   const before = f.git('rev-parse', 'HEAD');
   let approve = false;
   let approveInstructions = false;
@@ -494,6 +496,7 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
       return selectedDir === undefined ? undefined : options[selectedDir];
     },
     async confirm(title, message) {
+      if (title.includes('.gitignore')) return false;
       if (title.includes('引导规则')) return approveInstructions;
       if (title.includes('个人经验')) return approveExperience;
       assert.match(message, /\.evolve\/evolution\.json.*只同步资产/);
@@ -615,14 +618,14 @@ test('OMP ignore migrates old directory rules without exposing runtime data', as
   let prompt;
   h.ctx.hasUI = true;
   h.ctx.ui = { notify(text, level) { assert.equal(level, 'info', text); prompt = text; } };
-  const { handler } = h.commands['evolve-ignore'];
-  await handler('check', h.ctx);
+  const { handler: initHandler } = h.commands['evolve-init'];
+  await initHandler('ignore check', h.ctx);
   assert.match(prompt, /未写入/);
   assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), '/.evolve/\n/bin/\n');
-  await handler('apply', h.ctx);
+  await initHandler('ignore apply', h.ctx);
   const runtime = ['.evolve/workflow.db', '.evolve/runs/session/report.md', '.evolve/ovcli.conf', '.agent-memory/index', '.codegraph/index'];
   assert.deepEqual(f.git('check-ignore', '--no-index', '--', ...runtime, '.evolve/openviking.json', '.evolve/evolution.json').split('\n'), runtime);
-  await handler('apply', h.ctx);
+  await initHandler('ignore apply', h.ctx);
   assert.match(prompt, /规则已齐全/);
 });
 
@@ -788,7 +791,8 @@ test('OMP OpenViking initialization lets user pick .omp/skills via selector and 
   });
   const h = harness(f.root);
   f.dispose(() => closeHarnesses(f.root));
-  const { handler } = h.commands['evolve-openviking'];
+  const { handler: initHandler } = h.commands['evolve-init'];
+  const handler = (arg, c) => initHandler(arg ? `openviking ${arg}` : 'openviking', c);
   let output;
   const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
     notify(message, level) { assert.equal(level, 'info', message); output = message; },
@@ -809,7 +813,7 @@ test('OMP OpenViking initialization lets user pick .omp/skills via selector and 
   assert.equal(existsSync(join(f.root, 'AGENTS.md')), false);
 });
 
-test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents, offers local host linking, and /evolve-link manages exclude', async t => {
+test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents, offers local host linking, and /evolve-init link manages exclude', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { profile: false });
   const previousExperienceConfig = process.env.EVOLVE_EXPERIENCE_CONFIG;
@@ -820,8 +824,8 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
   });
   const h = harness(f.root);
   f.dispose(() => closeHarnesses(f.root));
-  const { handler } = h.commands['evolve-openviking'];
-  const { handler: linkHandler } = h.commands['evolve-link'];
+  assert.deepEqual(Object.keys(h.commands).sort(), ['evolve-experience', 'evolve-init', 'evolve-status']);
+  const { handler: initHandler } = h.commands['evolve-init'];
   const selectTitles = [];
   let output;
   const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
@@ -838,13 +842,14 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
     },
   } });
 
-  await handler('', ctx);
+  await initHandler('openviking', ctx);
   assert.equal(selectTitles.length, 2);
   assert.match(selectTitles[0], /Skills 安装目录/);
   assert.match(selectTitles[1], /软链接/);
   assert.match(output, /项目初始化完成/);
   assert.match(output, /Skills 目录：\.evolve\/skills\//);
   assert.match(output, /Agents 目录：\.evolve\/agents\//);
+  assert.match(output, /忽略规则：已补齐 \.gitignore/);
   assert.match(output, /本地软链接：已链接 \.agents\/skills、\.agents\/agents/);
   assert.match(output, /引导规则：已补齐 AGENTS\.md/);
 
@@ -865,11 +870,56 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
   assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /Activation guard/i);
   assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /\.evolve\/skills\//);
 
-  // /evolve-link status 与 remove 闭环。
-  await linkHandler('status', ctx);
+  // /evolve-init link status 与 remove 闭环。
+  await initHandler('link status', ctx);
   assert.match(output, /\.agents\/skills -> \.evolve\/skills：已建立链接/);
-  await linkHandler('remove agy', ctx);
+  await initHandler('link remove agy', ctx);
   assert.match(output, /\.agents\/skills -> \.evolve\/skills：已移除/);
   assert.equal(existsSync(join(f.root, '.agents/skills')), false);
   assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
+});
+
+test('OMP /evolve-init initializes a project purely locally without OpenViking config', async t => {
+  const f = fixture('evolve-omp-local-init-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  f.git('rm', '-rfq', 'skills');
+  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+  f.git('commit', '-qm', '清空根目录 skills');
+  const previousOvConfig = process.env.EVOLVE_OPENVIKING_CONFIG;
+  process.env.EVOLVE_OPENVIKING_CONFIG = join(f.root, 'nonexistent-ovcli.conf');
+  t.after(() => {
+    if (previousOvConfig === undefined) delete process.env.EVOLVE_OPENVIKING_CONFIG;
+    else process.env.EVOLVE_OPENVIKING_CONFIG = previousOvConfig;
+  });
+
+  const h = harness(f.root);
+  const { handler: initHandler, getArgumentCompletions: complete } = h.commands['evolve-init'];
+  assert.ok(complete('').some(item => item.value === 'openviking'));
+  assert.ok(complete('').some(item => item.value === 'ignore'));
+  assert.ok(complete('').some(item => item.value === 'link'));
+  assert.ok(complete('').some(item => item.value === 'migrate'));
+  assert.ok(complete('link ').some(item => item.value === 'link status'));
+
+  let output;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { assert.equal(level, 'info', message); output = message; },
+    async select(title, options) {
+      if (title.includes('安装目录')) return options[0];
+      if (title.includes('软链接')) return options.find(item => item.includes('.agents/'));
+      return options[0];
+    },
+    async confirm() { return true; },
+  } });
+
+  await initHandler('', ctx);
+  assert.match(output, /本地项目初始化完成/);
+  assert.match(output, /Skills 目录：\.evolve\/skills\//);
+  assert.match(output, /忽略规则：已补齐 \.gitignore/);
+  assert.match(output, /本地软链接：已链接 \.agents\/skills、\.agents\/agents/);
+  assert.match(output, /引导规则：已补齐 AGENTS\.md/);
+  assert.equal(existsSync(join(f.root, '.evolve/openviking.json')), false);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(existsSync(join(f.root, '.evolve/agents/workflow-executor.md')), true);
+  assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
 });

@@ -1,27 +1,20 @@
 import { realpathSync } from 'node:fs';
 import { InputError } from './common.js';
-import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
+import type { OmpCommandContext } from './omp-contract.js';
 import { loadRelease, readProjectHead, type PublishProgress } from './openviking/assets.js';
 import { isUnavailable, OpenVikingClient, OpenVikingError } from './openviking/client.js';
 import { connectionConfig, readPolicy, readProject } from './openviking/config.js';
 import { experienceCommand } from './openviking/experience.js';
 import { readExperienceProfile } from './openviking/experience-candidates.js';
 import { gitText } from './openviking/git.js';
-import { initializeProject, inspectInitSkillRoots, type OpenVikingSkillTarget } from './openviking/lifecycle.js';
+import { initializeProject } from './openviking/lifecycle.js';
 import { defaultEvolutionPolicyPath } from './openviking/policy.js';
-import { projectInstructionPlan, provisionProjectInstructions } from './workflow-install.js';
-import { manageSkillLinks } from './workflow-link.js';
-import { linkHostChoices } from './omp-link.js';
+import { chooseSkillTarget, runLocalInitPostSteps } from './omp-init.js';
 import { workflowHead, workflowPath } from './workflow-skills.js';
 
-const commandName = 'evolve-openviking';
+const commandName = 'evolve-init openviking';
 const progressKey = 'evolve-openviking';
 const usage = `/${commandName} [init [策略文件] | status | help]`;
-const subcommands = [
-  { value: 'init', label: 'init [策略文件]', description: '初始化项目资产同步（省略子命令时默认执行）' },
-  { value: 'status', label: 'status', description: '查看 OpenViking 连接、项目资产同步与个人经验状态' },
-  { value: 'help', label: 'help', description: '查看命令用法' },
-] as const;
 
 const phaseOrder: Record<PublishProgress['phase'], [number, number]> = {
   prepare: [1, 6],
@@ -39,11 +32,11 @@ const initializationHints: Readonly<Record<string, string>> = {
   OPENVIKING_CONFIG_INVALID: 'OpenViking 连接配置缺失或无效。\n请检查 ~/.openviking/ovcli.conf 中的服务地址和 API key；如设置了 EVOLVE_OPENVIKING_CONFIG，请检查它指向的配置文件。不要把 API key 发到聊天中。',
   OPENVIKING_CONFIG_PATH: 'OpenViking 配置文件路径无效。\n请将 EVOLVE_OPENVIKING_CONFIG 设置为配置文件的绝对路径后再试。',
   OPENVIKING_POLICY_NOT_COMMITTED: '演进策略或它引用的回放文件尚未提交，无法建立可复现的初始化基线。\n请检查下方诊断信息中的文件，确认内容并提交后再试。',
-  OPENVIKING_POLICY_FILE_REQUIRED: '找不到演进策略或它引用的回放文件。\n请检查下方文件路径并补齐文件；首次只同步资产时，可直接运行 /evolve-openviking。',
+  OPENVIKING_POLICY_FILE_REQUIRED: '找不到演进策略或它引用的回放文件。\n请检查下方文件路径并补齐文件；首次只同步资产时，可直接运行 /evolve-init openviking。',
   OPENVIKING_LOCAL_CHANGED: '初始化期间检测到本地文件变化，已停止以避免覆盖新内容。\n请检查并保留本地改动，待文件不再变化后重新初始化。',
   OPENVIKING_LOCAL_ADVANCED: '初始化期间 Git 提交发生了变化，无法安全应用原先准备的基线。\n请等待其他 Git 操作结束，再重新初始化并确认。',
   OPENVIKING_JOB_BUSY: '另一个 OpenViking 操作正在运行。\n请等待该操作结束后再试，不要删除锁文件或同时重复初始化。',
-  OPENVIKING_RESULT_UNKNOWN: '未能确认 OpenViking 服务的处理结果，可能存在连接中断或超时。\n请先检查服务连接和项目状态；本地可能已建立基线，不要删除生成文件。连接恢复后重新运行 /evolve-openviking 可恢复未完成的发布。',
+  OPENVIKING_RESULT_UNKNOWN: '未能确认 OpenViking 服务的处理结果，可能存在连接中断或超时。\n请先检查服务连接和项目状态；本地可能已建立基线，不要删除生成文件。连接恢复后重新运行 /evolve-init openviking 可恢复未完成的发布。',
 };
 
 function initializationFailure(error: unknown) {
@@ -240,116 +233,6 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
   }
 }
 
-const skillDirChoices: ReadonlyArray<{ label: string; target: OpenVikingSkillTarget; dir: string; agentsDir: string }> = [
-  {
-    label: '.evolve/skills/（推荐：独立隐藏目录，不干扰未安装 Evolve 的同事，可按需本地软链接）',
-    target: 'evolve',
-    dir: '.evolve/skills/',
-    agentsDir: '.evolve/agents/',
-  },
-  {
-    label: '.agents/skills/（OMP / Antigravity / Codex / Claude 跨宿主通用）',
-    target: 'agy',
-    dir: '.agents/skills/',
-    agentsDir: '.agents/agents/',
-  },
-  {
-    label: '.omp/skills/（仅 OMP 项目专属）',
-    target: 'omp',
-    dir: '.omp/skills/',
-    agentsDir: '.omp/agents/',
-  },
-  {
-    label: 'skills/（通用项目根目录）',
-    target: 'generic',
-    dir: 'skills/',
-    agentsDir: 'agents/',
-  },
-];
-
-async function chooseSkillTarget(
-  root: string,
-  base: string,
-  ctx: OmpCommandContext,
-): Promise<{ target: OpenVikingSkillTarget | undefined; dir: string; agentsDir?: string; reused: boolean } | undefined> {
-  const existingRoots = inspectInitSkillRoots(root, base);
-  if (existingRoots.length > 1) {
-    throw new InputError('OPENVIKING_MULTIPLE_SKILL_ROOTS: ' + existingRoots.join(', '));
-  }
-  if (existingRoots.length === 1) {
-    const dir = `${existingRoots[0]}/`;
-    const matched = skillDirChoices.find(item => item.dir === dir);
-    return { target: undefined, dir, agentsDir: matched?.agentsDir, reused: true };
-  }
-  if (typeof ctx.ui.select === 'function') {
-    const picked = await ctx.ui.select(
-      '选择项目工作流 Skills 安装目录',
-      skillDirChoices.map(item => item.label),
-    );
-    if (!picked) return undefined;
-    const choice = skillDirChoices.find(item => item.label === picked);
-    if (!choice) throw new InputError('未知的 Skills 安装目录选项');
-    return { target: choice.target, dir: choice.dir, agentsDir: choice.agentsDir, reused: false };
-  }
-  const fallback = skillDirChoices[0];
-  return { target: fallback.target, dir: fallback.dir, agentsDir: fallback.agentsDir, reused: false };
-}
-
-async function maybeProvisionInstructions(root: string, skillsRoot: string | undefined, ctx: OmpCommandContext) {
-  const plan = projectInstructionPlan(root, skillsRoot ?? 'evolve');
-  if (!plan.needs_provision) return '已有引导规则（未修改）';
-  const fileName = plan.path.endsWith('CLAUDE.md') ? 'CLAUDE.md' : 'AGENTS.md';
-  const confirmed = await ctx.ui.confirm(
-    `顺手补齐项目根 ${fileName} 的 Evolve 引导规则？`,
-    [
-      `目标文件：${plan.path}`,
-      '仅写入/更新 <!-- evolve:instructions:start/end --> 受管区块，保留文件原有自定义内容。',
-      '规则已内置无 CLI 守卫：未安装 Evolve CLI 或插件的同事会自动跳过，不会报错。',
-      '仅写入本地工作区，不会自动上传到 OpenViking；确认后可随仓库提交。',
-    ].join('\n'),
-  );
-  if (!confirmed) return `暂未写入（后续可运行 evolve skill install 补齐 ${fileName}）`;
-  const result = provisionProjectInstructions(root, skillsRoot ?? 'evolve');
-  return result.status === 'updated' ? `已补齐 ${fileName} 受管区块（本地未提交）` : '已有引导规则（未修改）';
-}
-
-async function maybeLinkLocalHosts(root: string, skillsRoot: string | undefined, ctx: OmpCommandContext): Promise<string | undefined> {
-  if (skillsRoot !== '.evolve/skills' && skillsRoot !== 'skills') return undefined;
-  let host: string | undefined;
-  if (typeof ctx.ui.select === 'function') {
-    const skipLabel = '暂不建立软链接（后续可运行 /evolve-link）';
-    const picked = await ctx.ui.select(
-      `顺手为 ${skillsRoot}/ 建立本机宿主软链接并写入 .git/info/exclude？`,
-      [skipLabel, ...linkHostChoices.map(item => item.label)],
-    );
-    if (!picked || picked === skipLabel) return '暂未建立（后续可运行 /evolve-link）';
-    host = linkHostChoices.find(item => item.label === picked)?.host;
-  } else {
-    const confirmed = await ctx.ui.confirm(
-      `顺手为 ${skillsRoot}/ 建立本机宿主软链接（.agents/）并写入 .git/info/exclude？`,
-      [
-        '仅在本机创建软链接并写入 .git/info/exclude，不会提交到 Git，不影响同事。',
-        '后续也可随时运行 /evolve-link 或 evolve skill link 管理。',
-      ].join('\n'),
-    );
-    if (!confirmed) return '暂未建立（后续可运行 /evolve-link）';
-    host = 'agy';
-  }
-  if (!host) return '暂未建立（后续可运行 /evolve-link）';
-  try {
-    const linked = manageSkillLinks(root, 'apply', { host });
-    const created = linked.entries
-      .filter(item => item.status === 'linked' || item.status === 'kept')
-      .map(item => item.link_path);
-    const note = linked.warnings.length ? `；${linked.warnings.join('；')}` : '';
-    return created.length
-      ? `已链接 ${created.join('、')}（已写入 .git/info/exclude${note}）`
-      : `未新增链接${note}`;
-  } catch (error) {
-    return `未建立（${error instanceof Error ? error.message : String(error)}）`;
-  }
-}
-
 async function maybeEnableExperience(root: string, ctx: OmpCommandContext) {
   const profile = readExperienceProfile();
   if (profile?.roots.includes(root)) return '已开启';
@@ -370,96 +253,88 @@ async function maybeEnableExperience(root: string, ctx: OmpCommandContext) {
   }
 }
 
-export function registerOmpOpenViking(api: OmpExtensionApi) {
-  api.registerCommand(commandName, {
-    description: '初始化或查看 OpenViking 项目资产同步与个人经验采集',
-    getArgumentCompletions: prefix => {
-      const trimmed = prefix.trimStart();
-      if (/\s/.test(trimmed)) return null;
-      return subcommands.filter(item => item.value.startsWith(trimmed));
-    },
-    handler: async (args, ctx) => {
-      if (ctx.agent?.kind !== 'main') return;
-      if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行此命令，或使用 evolve openviking CLI');
+export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext): Promise<void> {
+  if (ctx.agent && ctx.agent.kind !== 'main') return;
+  if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行此命令，或使用 evolve openviking CLI');
+  try {
+    const input = args.trim();
+    if (input === 'help' || input === '--help' || input === '-h') {
+      ctx.ui.notify(helpText(), 'info');
+      return;
+    }
+    const root = realpathSync(ctx.cwd);
+    if (input === 'status') {
+      await handleStatus(root, ctx);
+      return;
+    }
+    const match = /^(?:init(?:\s+(.+))?)?$/.exec(input);
+    if (!match || match[1]?.startsWith('--')) throw new InputError(usage);
+    if (realpathSync(gitText(root, ['rev-parse', '--show-toplevel'])) !== root) throw new InputError('请从项目 Git 根目录运行此命令');
+    const base = workflowHead(root);
+    const existing = readProject(root);
+    const specified = match[1]?.replace(/^("|')(.*)\1$/, '$2');
+    const policy = specified === undefined ? existing?.evolution_policy : workflowPath(specified);
+    if (existing && policy !== existing.evolution_policy) throw new InputError('项目已初始化，请通过 Agent 管理策略，不要重跑 init 来切换策略');
+    const session = ctx.sessionManager.getSessionId();
+    const connection = connectionConfig();
+    const skillChoice = existing ? undefined : await chooseSkillTarget(root, base, ctx);
+    if (!existing && !skillChoice) {
+      ctx.ui.notify('已取消，未初始化项目。', 'info');
+      return;
+    }
+    const effect = existing
+      ? '读取已有项目版本；若上次初始化未完成，会重试发布。'
+      : skillChoice!.reused
+        ? `会复用已有 ${skillChoice!.dir} 创建 Git 基线（含 .evolve/openviking.json），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地。Agent 定义不会上传到远端。`
+        : skillChoice!.target === 'evolve'
+          ? '会创建 Git 基线（含 .evolve/openviking.json、.evolve/skills/ 与 .evolve/agents/），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地；.evolve/agents/ 仅随本地 Git 基线提交，不上传到远端。'
+          : `会创建 Git 基线（含 .evolve/openviking.json，将项目 Skills 安装到 ${skillChoice!.dir}），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地。Agent 定义仅本地安装到 ${skillChoice!.agentsDir ?? '.agents/agents/'}（OMP 插件自身已自带 agents/），不提交或上传。`;
+    const policySummary = policy ?? (existing ? '未绑定（仅同步资产）' : `${defaultEvolutionPolicyPath}（若缺失则创建空策略，只同步资产）`);
+    if (!await ctx.ui.confirm('确认初始化 OpenViking 项目资产？', [
+      `项目：${root}`,
+      `服务：${connection.url}`,
+      `策略：${policySummary}`,
+      ...(skillChoice ? [`Skills 目录：${skillChoice.dir}${skillChoice.reused ? '（复用已有目录）' : ''}`] : []),
+      '',
+      effect,
+    ].join('\n'))) {
+      ctx.ui.notify('已取消，未初始化项目。', 'info');
+      return;
+    }
+    const current = connectionConfig();
+    if (ctx.sessionManager.getSessionId() !== session || realpathSync(ctx.cwd) !== root || workflowHead(root) !== base ||
+        JSON.stringify(readProject(root)) !== JSON.stringify(existing) || current.url !== connection.url || current.api_key !== connection.api_key) {
+      throw new InputError('项目或连接已变更，请重新执行命令并确认');
+    }
+    const progress = createProgressReporter(ctx, 'OpenViking 项目初始化');
+    const result = await (async () => {
       try {
-        const input = args.trim();
-        if (input === 'help' || input === '--help' || input === '-h') {
-          ctx.ui.notify(helpText(), 'info');
-          return;
-        }
-        const root = realpathSync(ctx.cwd);
-        if (input === 'status') {
-          await handleStatus(root, ctx);
-          return;
-        }
-        const match = /^(?:init(?:\s+(.+))?)?$/.exec(input);
-        if (!match || match[1]?.startsWith('--')) throw new InputError(usage);
-        if (realpathSync(gitText(root, ['rev-parse', '--show-toplevel'])) !== root) throw new InputError('请从项目 Git 根目录运行此命令');
-        const base = workflowHead(root);
-        const existing = readProject(root);
-        const specified = match[1]?.replace(/^("|')(.*)\1$/, '$2');
-        const policy = specified === undefined ? existing?.evolution_policy : workflowPath(specified);
-        if (existing && policy !== existing.evolution_policy) throw new InputError('项目已初始化，请通过 Agent 管理策略，不要重跑 init 来切换策略');
-        const session = ctx.sessionManager.getSessionId();
-        const connection = connectionConfig();
-        const skillChoice = existing ? undefined : await chooseSkillTarget(root, base, ctx);
-        if (!existing && !skillChoice) {
-          ctx.ui.notify('已取消，未初始化项目。', 'info');
-          return;
-        }
-        const effect = existing
-          ? '读取已有项目版本；若上次初始化未完成，会重试发布。'
-          : skillChoice!.reused
-            ? `会复用已有 ${skillChoice!.dir} 创建 Git 基线（含 .evolve/openviking.json），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地。Agent 定义不会上传到远端。`
-            : skillChoice!.target === 'evolve'
-              ? '会创建 Git 基线（含 .evolve/openviking.json、.evolve/skills/ 与 .evolve/agents/），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地；.evolve/agents/ 仅随本地 Git 基线提交，不上传到远端。'
-              : `会创建 Git 基线（含 .evolve/openviking.json，将项目 Skills 安装到 ${skillChoice!.dir}），并向服务发布项目 Skills、经批准的 Wiki 和明确标记共享的记忆。未审批的 Wiki 保留在本地。Agent 定义仅本地安装到 ${skillChoice!.agentsDir ?? '.agents/agents/'}（OMP 插件自身已自带 agents/），不提交或上传。`;
-        const policySummary = policy ?? (existing ? '未绑定（仅同步资产）' : `${defaultEvolutionPolicyPath}（若缺失则创建空策略，只同步资产）`);
-        if (!await ctx.ui.confirm('确认初始化 OpenViking 项目资产？', [
-          `项目：${root}`,
-          `服务：${connection.url}`,
-          `策略：${policySummary}`,
-          ...(skillChoice ? [`Skills 目录：${skillChoice.dir}${skillChoice.reused ? '（复用已有目录）' : ''}`] : []),
-          '',
-          effect,
-        ].join('\n'))) {
-          ctx.ui.notify('已取消，未初始化项目。', 'info');
-          return;
-        }
-        const current = connectionConfig();
-        if (ctx.sessionManager.getSessionId() !== session || realpathSync(ctx.cwd) !== root || workflowHead(root) !== base ||
-            JSON.stringify(readProject(root)) !== JSON.stringify(existing) || current.url !== connection.url || current.api_key !== connection.api_key) {
-          throw new InputError('项目或连接已变更，请重新执行命令并确认');
-        }
-        const progress = createProgressReporter(ctx, 'OpenViking 项目初始化');
-        const result = await (async () => {
-          try { return await initializeProject(root, policy, undefined, undefined, skillChoice?.target, progress.render); }
-          finally { progress.clear(); }
-        })();
-        const statusTitle = 'recovered' in result && result.recovered ? '已恢复项目初始化' : result.existing ? '项目已初始化' : '项目初始化完成';
-        const localWiki = 'local_only_wiki' in result ? result.local_only_wiki?.length : 0;
-        const resolvedSkillsRoot = 'skills_root' in result ? result.skills_root : skillChoice?.dir.replace(/\/$/, '');
-        const resolvedAgentsRoot = 'agents_root' in result ? result.agents_root : undefined;
-        const linkStatus = existing ? undefined : await maybeLinkLocalHosts(root, resolvedSkillsRoot, ctx);
-        const instructionsStatus = existing ? undefined : await maybeProvisionInstructions(root, resolvedSkillsRoot, ctx);
-        const experienceStatus = await maybeEnableExperience(root, ctx);
-        const lines = [
-          statusTitle,
-          '',
-          `• 项目 ID：${result.project.project_id}`,
-          `• 资产版本：${result.head.release_id}`,
-          '• 配置文件：.evolve/openviking.json',
-          ...(resolvedSkillsRoot ? [`• Skills 目录：${resolvedSkillsRoot}/`] : []),
-          ...(resolvedAgentsRoot ? [`• Agents 目录：${resolvedAgentsRoot}/（仅本地提交，不上传远端）`] : []),
-          ...(linkStatus ? [`• 本地软链接：${linkStatus}`] : []),
-          ...(instructionsStatus ? [`• 引导规则：${instructionsStatus}`] : []),
-          `• 个人经验：${experienceStatus}`,
-        ];
-        if (localWiki) lines.push(`• 本地保留：${localWiki} 条 Wiki 未匹配审批记录，已保留在本地，未上传。`);
-        ctx.ui.notify(lines.join('\n'), 'info');
-      } catch (error) {
-        ctx.ui.notify(initializationFailure(error), 'error');
-      }
-    },
-  });
+        const requestedTarget = skillChoice?.reused ? undefined : skillChoice?.target;
+        return await initializeProject(root, policy, undefined, undefined, requestedTarget, progress.render);
+      } finally { progress.clear(); }
+    })();
+    const statusTitle = 'recovered' in result && result.recovered ? '已恢复项目初始化' : result.existing ? '项目已初始化' : '项目初始化完成';
+    const localWiki = 'local_only_wiki' in result ? result.local_only_wiki?.length : 0;
+    const resolvedSkillsRoot = 'skills_root' in result ? result.skills_root : skillChoice?.dir.replace(/\/$/, '');
+    const resolvedAgentsRoot = 'agents_root' in result ? result.agents_root : undefined;
+    const post = existing ? undefined : await runLocalInitPostSteps(root, resolvedSkillsRoot, ctx);
+    const experienceStatus = await maybeEnableExperience(root, ctx);
+    const lines = [
+      statusTitle,
+      '',
+      `• 项目 ID：${result.project.project_id}`,
+      `• 资产版本：${result.head.release_id}`,
+      '• 配置文件：.evolve/openviking.json',
+      ...(resolvedSkillsRoot ? [`• Skills 目录：${resolvedSkillsRoot}/`] : []),
+      ...(resolvedAgentsRoot ? [`• Agents 目录：${resolvedAgentsRoot}/（仅本地提交，不上传远端）`] : []),
+      ...(post?.ignoreStatus ? [`• 忽略规则：${post.ignoreStatus}`] : []),
+      ...(post?.linkStatus ? [`• 本地软链接：${post.linkStatus}`] : []),
+      ...(post?.instructionsStatus ? [`• 引导规则：${post.instructionsStatus}`] : []),
+      `• 个人经验：${experienceStatus}`,
+    ];
+    if (localWiki) lines.push(`• 本地保留：${localWiki} 条 Wiki 未匹配审批记录，已保留在本地，未上传。`);
+    ctx.ui.notify(lines.join('\n'), 'info');
+  } catch (error) {
+    ctx.ui.notify(initializationFailure(error), 'error');
+  }
 }
