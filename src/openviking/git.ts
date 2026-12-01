@@ -68,6 +68,13 @@ export function assertManagedClean(root: string, paths: string[] = projectSkillR
   if (paths.length && gitText(root, ['status', '--porcelain', '--untracked-files=all', '--', ...paths])) {
     throw new InputError('OPENVIKING_MANAGED_DIRTY');
   }
+  const evolvePaths = paths.filter(path => path === '.evolve/skills/' || path === '.evolve/agents/');
+  if (evolvePaths.length) {
+    const exclusions = paths.filter(path => path.startsWith(':(exclude,literal).evolve/skills/') || path.startsWith(':(exclude,literal).evolve/agents/'));
+    if (gitText(root, ['status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...evolvePaths, ...exclusions])) {
+      throw new InputError('OPENVIKING_MANAGED_DIRTY');
+    }
+  }
 }
 export function createAssetCommit(root: string, base: string, files: AssetFile[], bytes: ReadonlyMap<string, Buffer>, removed: string[], message: string) {
   const temporary = mkdtempSync(join(tmpdir(), 'evolve-assets-index-'));

@@ -7,7 +7,7 @@ import { InputError } from '../common.js';
 import { createModelClient } from '../model-client.js';
 import { reviewSession, type ReviewedRun, type SkillSignal } from '../retrospective.js';
 import { readSkillReplayReceipt, verifySkillCommit } from '../skill-replay.js';
-import { installSkills, installStatus, shippedSkillNames, type InstallHost } from '../workflow-install.js';
+import { installSkills, installStatus, shippedSkillNames, type InstallHost, type ProjectInstallHost } from '../workflow-install.js';
 import { WorkflowStore, workflowId, type Mutation } from '../workflow-runtime.js';
 import { bindWorkflowSkill, findProjectSkillAsset, isProjectSkillPath, projectSkillPackageKey, projectSkillRootOf, projectSkillRoots, workflowHead, workflowPath, type ProjectSkillRoot } from '../workflow-skills.js';
 import { Wiki, readWikiPages } from '../wiki.js';
@@ -48,10 +48,11 @@ async function locked<T>(folder: string, action: () => Promise<T>): Promise<T> {
   }
 }
 
-export type OpenVikingSkillTarget = InstallHost | 'generic';
+export type OpenVikingSkillTarget = ProjectInstallHost | 'generic';
 
 const standardRootToHost: Readonly<Partial<Record<ProjectSkillRoot, OpenVikingSkillTarget>>> = {
   skills: 'generic',
+  '.evolve/skills': 'evolve',
   '.agents/skills': 'agy',
   '.omp/skills': 'omp',
   '.codex/skills': 'codex',
@@ -59,6 +60,7 @@ const standardRootToHost: Readonly<Partial<Record<ProjectSkillRoot, OpenVikingSk
 };
 
 const targetToSkillRoot: Readonly<Record<OpenVikingSkillTarget, ProjectSkillRoot>> = {
+  evolve: '.evolve/skills',
   generic: 'skills',
   agy: '.agents/skills',
   omp: '.omp/skills',
@@ -71,6 +73,15 @@ function recoverableInstalledSkills(root: string) {
     if (skill.status !== 'up_to_date') return [];
     const path = relative(root, join(target.skills_dir, skill.name)).split('\\').join('/');
     if (!isProjectSkillPath(path + '/') || gitText(root, ['ls-files', '--', path + '/'])) return [];
+    return [path];
+  })).sort();
+}
+
+function recoverableInstalledAgents(root: string) {
+  return installStatus(root, { scope: 'project', host: 'evolve' }).targets.flatMap(target => target.agents.flatMap(agent => {
+    if (agent.status !== 'up_to_date') return [];
+    const path = relative(root, join(target.agents_dir, `${agent.name}.md`)).split('\\').join('/');
+    if (!path.startsWith('.evolve/agents/') || gitText(root, ['ls-files', '--', path])) return [];
     return [path];
   })).sort();
 }
@@ -96,7 +107,7 @@ export function inspectInitSkillRoots(root: string, commit = workflowHead(root))
 function resolveInitSkillPlan(
   existingRoots: readonly ProjectSkillRoot[],
   requested?: OpenVikingSkillTarget,
-): { mode: 'install'; host: InstallHost | undefined; skillsRoot: ProjectSkillRoot } | { mode: 'reuse'; skillsRoot: ProjectSkillRoot } {
+): { mode: 'install'; host: ProjectInstallHost | undefined; skillsRoot: ProjectSkillRoot } | { mode: 'reuse'; skillsRoot: ProjectSkillRoot } {
   if (existingRoots.length > 1) {
     throw new InputError('OPENVIKING_MULTIPLE_SKILL_ROOTS: ' + existingRoots.join(', '));
   }
@@ -112,7 +123,7 @@ function resolveInitSkillPlan(
     if (!host) return { mode: 'reuse', skillsRoot: existingRoot };
     return { mode: 'install', host: host === 'generic' ? undefined : host, skillsRoot: existingRoot };
   }
-  const target: OpenVikingSkillTarget = requested ?? 'agy';
+  const target: OpenVikingSkillTarget = requested ?? 'evolve';
   return { mode: 'install', host: target === 'generic' ? undefined : target, skillsRoot: targetToSkillRoot[target] };
 }
 
@@ -144,7 +155,13 @@ export async function initializeProject(root: string, policyPath?: string, proje
   const base = workflowHead(root);
   // 上次安装留下的原版未跟踪包可纳入基线；已修改、已跟踪和未知文件仍受脏检查保护。
   const recovered = recoverableInstalledSkills(root);
-  assertManagedClean(root, [...projectSkillRoots.map(path => path + '/'), ...recovered.map(path => ':(exclude,literal)' + path + '/')]);
+  const recoveredAgents = recoverableInstalledAgents(root);
+  assertManagedClean(root, [
+    ...projectSkillRoots.map(path => path + '/'),
+    '.evolve/agents/',
+    ...recovered.map(path => ':(exclude,literal)' + path + '/'),
+    ...recoveredAgents.map(path => ':(exclude,literal)' + path),
+  ]);
   const existingRoots = workflowSkillRootsIn(root, base, recovered);
   const skillPlan = resolveInitSkillPlan(existingRoots, skillsHost);
   const createPolicy = policyPath === undefined &&
@@ -167,10 +184,15 @@ export async function initializeProject(root: string, policyPath?: string, proje
     const wiki = exportWiki(root);
     const memory = exportMemory(root);
     if (JSON.stringify(recoverableInstalledSkills(root)) !== JSON.stringify(recovered)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
+    if (JSON.stringify(recoverableInstalledAgents(root)) !== JSON.stringify(recoveredAgents)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
     const installed = skillPlan.mode === 'install'
       ? installSkills(root, [], skillPlan.host, { agentsHost })
-      : { installed: [] as string[], skills_dir: join(root, skillPlan.skillsRoot) };
+      : { installed: [] as string[], skills_dir: join(root, skillPlan.skillsRoot), agents_dir: undefined as string | undefined, agents: { installed: [] as string[] } };
     const skillsRoot = relative(root, installed.skills_dir).split('\\').join('/');
+    const agentsDirRel = 'agents_dir' in installed && installed.agents_dir
+      ? relative(root, installed.agents_dir).split('\\').join('/')
+      : undefined;
+    const commitEvolveAgents = skillsRoot === '.evolve/skills' && agentsDirRel === '.evolve/agents';
     const added: AssetFile[] = [];
     const bodies = new Map<string, Buffer>();
     const walk = (path: string) => {
@@ -184,6 +206,21 @@ export async function initializeProject(root: string, policyPath?: string, proje
       }
     };
     for (const path of [...recovered, ...installed.installed.map(name => skillsRoot + '/' + name)]) walk(path);
+    if (commitEvolveAgents) {
+      const agentFiles = [...new Set([
+        ...recoveredAgents,
+        ...installed.agents.installed.map(name => `.evolve/agents/${name}.md`),
+      ])].sort();
+      for (const file of agentFiles) {
+        if (bodies.has(file) || gitText(root, ['ls-files', '--', file])) continue;
+        const abs = join(root, file);
+        const info = lstatSync(abs, { throwIfNoEntry: false });
+        if (!info?.isFile()) throw new InputError('OPENVIKING_UNSUPPORTED_GIT_MODE');
+        const body = readFileSync(abs);
+        added.push(fileRecord(file, body, info.mode & 0o111 ? '100755' : '100644'));
+        bodies.set(file, body);
+      }
+    }
     const descriptor = Buffer.from(JSON.stringify(project, null, 2) + '\n');
     added.push(fileRecord('.evolve/openviking.json', descriptor)); bodies.set('.evolve/openviking.json', descriptor);
     if (createPolicy) {
@@ -192,7 +229,7 @@ export async function initializeProject(root: string, policyPath?: string, proje
     }
     const commit = createAssetCommit(root, base, added, bodies, [], 'chore: 建立 OpenViking 项目资产基线');
     // 新安装包属于本次操作；仅移除逐字节未变的临时副本，让 Git 安全地创建跟踪文件。
-    for (const file of added.filter(file => isProjectSkillPath(file.path))) {
+    for (const file of added.filter(file => isProjectSkillPath(file.path) || file.path.startsWith('.evolve/agents/'))) {
       if (!readFileSync(join(root, file.path)).equals(bodies.get(file.path)!)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
       rmSync(join(root, file.path));
     }
@@ -219,7 +256,15 @@ export async function initializeProject(root: string, policyPath?: string, proje
     acknowledgeKnowledge(root, wiki.consumed, memory.consumed);
     saveJob(join(folder, 'published.json'), head);
     saveJob(join(root, '.agent-memory', 'openviking', 'materialized.json'), { release_id: head.release_id, files: skills.files });
-    return { project, head, existing: false, skill_commit: commit, skills_root: skillsRoot, local_only_wiki: wiki.localOnly };
+    return {
+      project,
+      head,
+      existing: false,
+      skill_commit: commit,
+      skills_root: skillsRoot,
+      ...(commitEvolveAgents ? { agents_root: '.evolve/agents' } : {}),
+      local_only_wiki: wiki.localOnly,
+    };
   });
 }
 

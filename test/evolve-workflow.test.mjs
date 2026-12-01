@@ -818,6 +818,8 @@ test('evolve ignore check and apply manage repo root .gitignore rules without hi
     assert.equal(checked.status, 'missing');
     assert.ok(checked.missing.includes('/.evolve/*'));
     assert.ok(checked.missing.includes('!/.evolve/openviking.json'));
+    assert.ok(checked.missing.includes('!/.evolve/skills/'));
+    assert.ok(checked.missing.includes('!/.evolve/agents/'));
     assert.ok(checked.missing.includes('/.codegraph/'));
     assert.deepEqual(checked.applied, []);
     assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), '/.evolve/\n/bin/\n');
@@ -827,7 +829,16 @@ test('evolve ignore check and apply manage repo root .gitignore rules without hi
     assert.deepEqual(applied.applied, checked.missing);
     const runtime = ['.evolve/workflow.db', '.evolve/runs/session/report.md', '.evolve/ovcli.conf', '.agent-memory/index', '.codegraph/index'];
     assert.deepEqual(
-      f.git('check-ignore', '--no-index', '--', ...runtime, '.evolve/openviking.json', '.evolve/evolution.json').split('\n'),
+      f.git(
+        'check-ignore',
+        '--no-index',
+        '--',
+        ...runtime,
+        '.evolve/openviking.json',
+        '.evolve/evolution.json',
+        '.evolve/skills/ew-orchestrate/SKILL.md',
+        '.evolve/agents/workflow-executor.md',
+      ).split('\n'),
       runtime,
     );
 
@@ -835,6 +846,84 @@ test('evolve ignore check and apply manage repo root .gitignore rules without hi
     assert.equal(repeated.status, 'up_to_date');
     assert.deepEqual(repeated.missing, []);
     assert.deepEqual(repeated.applied, []);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('evolve isolated layout (.evolve/skills + .evolve/agents), AGENTS.md CLI guard, and evolve skill link with .git/info/exclude', () => {
+  const f = fixture('evolve-cli-link-');
+  try {
+    f.git('rm', '-rfq', 'skills');
+    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+    f.git('commit', '-qm', 'Remove root skills for isolated .evolve test');
+    const installed = f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--yes');
+    assert.equal(installed.host, 'evolve');
+    assert.equal(installed.skills_dir, join(f.root, '.evolve', 'skills'));
+    assert.equal(installed.agents_dir, join(f.root, '.evolve', 'agents'));
+    assert.ok(existsSync(join(f.root, '.evolve', 'skills', 'ew-orchestrate', 'SKILL.md')));
+    assert.ok(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')));
+
+    const agentsMd = readFileSync(join(f.root, 'AGENTS.md'), 'utf8');
+    assert.match(agentsMd, /\.evolve\/skills\//);
+    assert.match(agentsMd, /Activation guard/i);
+    assert.match(agentsMd, /skip this entire section silently/i);
+
+    f.evolve('ignore');
+    f.git('add', '.gitignore', '.evolve/skills', '.evolve/agents', 'AGENTS.md');
+    f.git('commit', '-qm', '提交 .evolve 隔离目录');
+
+    const ignoreAfterCommit = f.evolve('ignore', 'check');
+    assert.equal(ignoreAfterCommit.status, 'up_to_date');
+    assert.deepEqual(ignoreAfterCommit.tracked, []);
+
+    const validated = f.evolve('skill', 'validate', 'ew-analyze');
+    assert.equal(validated.package_path, '.evolve/skills/ew-orchestrate/steps/ew-analyze');
+
+    const linked = f.evolve('skill', 'link', '--host', 'agy,claude,codex');
+    assert.equal(linked.schema_version, 'evolve-skill-link/1.0');
+    assert.equal(linked.source_skills, '.evolve/skills');
+    assert.equal(linked.source_agents, '.evolve/agents');
+    assert.ok(linked.entries.some(item => item.link_path === '.agents/skills' && item.status === 'linked'));
+    assert.ok(linked.entries.some(item => item.link_path === '.agents/agents' && item.status === 'linked'));
+    assert.ok(linked.entries.some(item => item.link_path === '.claude/skills' && item.status === 'linked'));
+    assert.ok(linked.entries.some(item => item.link_path === '.claude/agents' && item.status === 'linked'));
+    assert.ok(linked.entries.some(item => item.link_path === '.codex/skills' && item.status === 'linked'));
+    assert.ok(linked.entries.some(item => item.link_path === '.codex/agents' && item.status === 'skipped'));
+    assert.ok(linked.warnings.some(line => /Codex agents require \.toml/i.test(line)));
+    assert.ok(existsSync(join(f.root, '.agents', 'skills', 'ew-orchestrate', 'SKILL.md')));
+    assert.ok(existsSync(join(f.root, '.claude', 'agents', 'workflow-executor.md')));
+    assert.ok(existsSync(join(f.root, '.codex', 'skills', 'ew-orchestrate', 'SKILL.md')));
+
+    // 写入 .git/info/exclude 后工作区保持干净，且 installStatus 不把软链接误算作已安装目录。
+    assert.equal(f.git('status', '--porcelain'), '');
+    const excludeText = readFileSync(linked.exclude_path, 'utf8');
+    assert.match(excludeText, /# evolve:local-links:start/);
+    assert.match(excludeText, /\/\.agents\/skills/);
+    assert.match(excludeText, /\/\.claude\/agents/);
+    assert.match(excludeText, /\/\.codex\/skills/);
+
+    const statusTargets = f.evolve('skill', 'status', '--scope', 'project').targets;
+    assert.equal(statusTargets.length, 1);
+    assert.equal(statusTargets[0].host, 'evolve');
+
+    // 幂等重复执行。
+    const repeated = f.evolve('skill', 'link', '--host', 'agy');
+    assert.ok(repeated.entries.every(item => item.status === 'kept'));
+
+    // 目标已是常规目录时拒绝覆盖。
+    f.write('.omp/skills/custom.txt', 'keep');
+    assert.throws(() => f.evolve('skill', 'link', '--host', 'omp'), /already exists/i);
+
+    // 移除软链接后保留真实 .evolve 源目录并清理 exclude。
+    const removed = f.evolve('skill', 'link', 'remove', '--host', 'agy,claude,codex');
+    assert.ok(removed.entries.some(item => item.link_path === '.agents/skills' && item.status === 'removed'));
+    assert.equal(existsSync(join(f.root, '.agents', 'skills')), false);
+    assert.equal(existsSync(join(f.root, '.claude', 'agents')), false);
+    assert.equal(existsSync(join(f.root, '.evolve', 'skills', 'ew-orchestrate', 'SKILL.md')), true);
+    assert.equal(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')), true);
+    assert.deepEqual(removed.excluded, []);
+    assert.doesNotMatch(readFileSync(removed.exclude_path, 'utf8'), /evolve:local-links:start/);
   } finally {
     f.cleanup();
   }
