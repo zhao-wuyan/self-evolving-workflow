@@ -745,12 +745,13 @@ test('OMP workflow supports v0.7.0 version, closeouts, doctor, storage preview, 
   const h = harness(f.root);
   await h.event('session_start');
 
+  const pkgVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const ver = await h.call('workflow', { argv: ['--version'] });
   assert.equal(ver.exit_code, 0);
-  assert.equal(ver.stdout.trim(), '0.7.0');
+  assert.equal(ver.stdout.trim(), pkgVersion);
   const shortVer = await h.call('workflow', { argv: ['-V'] });
   assert.equal(shortVer.exit_code, 0);
-  assert.equal(shortVer.stdout.trim(), '0.7.0');
+  assert.equal(shortVer.stdout.trim(), pkgVersion);
 
   const closeouts = await h.call('workflow', { argv: ['kb', 'closeouts'] });
   assert.equal(closeouts.exit_code, 0);

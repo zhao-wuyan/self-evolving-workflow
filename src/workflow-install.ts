@@ -99,6 +99,14 @@ export interface PluginInstallOptions {
   path?: string;
 }
 
+export interface UpdateOptions {
+  scope?: InstallScope;
+  host?: string;
+  skill?: string[];
+  force?: boolean;
+  plugin?: boolean;
+}
+
 export interface SkillInstallStatus {
   name: string;
   status: 'up_to_date' | 'outdated' | 'not_installed' | 'retired';
@@ -1082,6 +1090,36 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
   };
 }
 
+function applySkillTargets(
+  root: string,
+  scope: InstallScope,
+  targets: InstallTarget[],
+  requested: string[],
+  options: InstallSkillsOptions,
+) {
+  const targetResults = targets.map(entry => {
+    const result = installSkillsToTarget(entry, scope, root, requested, options);
+    return {
+      ...(entry.host ? { host: entry.host } : {}),
+      root: entry.target,
+      skills_dir: entry.skillsDir,
+      instructions: entry.instructions,
+      skillsLabel: entry.skillsLabel,
+      ...result,
+    };
+  });
+  const instructionGroups = new Map<string, string[]>();
+  for (const entry of targetResults) {
+    const labels = instructionGroups.get(entry.instructions) ?? [];
+    labels.push(entry.skillsLabel);
+    instructionGroups.set(entry.instructions, labels);
+  }
+  for (const [instructionsPath, labels] of instructionGroups) {
+    provisionInstructions(instructionsPath, activeInstructionLabels(root, scope, instructionsPath, labels));
+  }
+  return targetResults;
+}
+
 export async function installWorkflow(root: string, options: InstallOptions) {
   if (options.plugin) {
     return installPlugins(root, options);
@@ -1153,30 +1191,11 @@ export async function installWorkflow(root: string, options: InstallOptions) {
       : scope === 'project'
         ? [projectRootTarget(root)]
         : [scopeAndHost(root, scope, 'codex')];
-  const targetResults = targets.map(entry => {
-    const result = installSkillsToTarget(entry, scope, root, requested, {
-      upgrade: options.upgrade,
-      prune: options.prune,
-      force: options.force,
-    });
-    return {
-      ...(entry.host ? { host: entry.host } : {}),
-      root: entry.target,
-      skills_dir: entry.skillsDir,
-      instructions: entry.instructions,
-      skillsLabel: entry.skillsLabel,
-      ...result,
-    };
+  const targetResults = applySkillTargets(root, scope, targets, requested, {
+    upgrade: options.upgrade,
+    prune: options.prune,
+    force: options.force,
   });
-  const instructionGroups = new Map<string, string[]>();
-  for (const entry of targetResults) {
-    const labels = instructionGroups.get(entry.instructions) ?? [];
-    labels.push(entry.skillsLabel);
-    instructionGroups.set(entry.instructions, labels);
-  }
-  for (const [instructionsPath, labels] of instructionGroups) {
-    provisionInstructions(instructionsPath, activeInstructionLabels(root, scope, instructionsPath, labels));
-  }
   const skills = targetResults[0].skills;
   const workflows = workflowDocuments().filter(item => skills.includes(item.path.split('/')[1]));
   if (targetResults.length === 1) {
@@ -1713,45 +1732,13 @@ export function syncProjectSkills(
   };
 }
 
-export async function installPlugins(root: string, options: PluginInstallOptions = {}) {
-  if (options.path) {
-    return exportPlugins(root, options.path, options);
-  }
-  let scope: InstallScope = options.scope ?? 'project';
-  let selectedHosts = options.host === undefined ? undefined : parsePluginHosts(options.host);
-  let requested = options.skill ?? [];
-  const shipped = shippedSkills();
-
-  if (!options.yes) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new InputError('Use an interactive terminal or pass --yes');
-    }
-    const ui = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      process.stdout.write(workflowTitle + ' plugin installer\n\n');
-      if (!options.scope && !selectedHosts) {
-        const answer = (await ui.question('Install plugin to [1] project or [2] user profile [1]? ')).trim();
-        if (answer && answer !== '1' && answer !== '2') throw new InputError('Choose project (1) or user (2)');
-        scope = answer === '2' ? 'user' : 'project';
-      }
-      if (!selectedHosts) {
-        const answer = (await ui.question('Host [1] Codex, [2] Claude, [3] Agy or [4] All [4]? ')).trim() || '4';
-        if (!['1', '2', '3', '4'].includes(answer)) throw new InputError('Choose Codex (1), Claude (2), Agy (3) or All (4)');
-        selectedHosts = answer === '1' ? ['codex'] : answer === '2' ? ['claude'] : answer === '3' ? ['agy'] : [...pluginHosts];
-      }
-      const selected = selectSkills(shipped, requested);
-      const targets = selectedHosts.map(host => resolvePluginTarget(root, scope, host));
-      const destination = targets.map(item => item.pluginDir).join(', ');
-      const verb = options.upgrade ? 'Install/upgrade' : 'Install';
-      const answer = (await ui.question(`${verb} plugin (${selected.length} skills) in ${destination}? [y/N] `)).trim();
-      if (!/^y(?:es)?$/i.test(answer)) return { status: 'cancelled' };
-    } finally {
-      ui.close();
-    }
-  }
-
-  const hostsToInstall = selectedHosts ?? [...pluginHosts];
-  const selectedSkills = selectSkills(shipped, requested);
+function applyPluginTargets(
+  root: string,
+  scope: InstallScope,
+  hostsToInstall: PluginHost[],
+  selectedSkills: string[],
+  options: { upgrade?: boolean; force?: boolean },
+) {
   const filePath = manifestPath(root, scope);
   const manifest = readManifest(filePath);
   const pluginsRecord: Record<string, PluginManifestRecord> = { ...(manifest.plugins ?? {}) };
@@ -1804,6 +1791,52 @@ export async function installPlugins(root: string, options: PluginInstallOptions
   }
   manifest.plugins = pluginsRecord;
   writeManifest(filePath, manifest);
+  return { filePath, targetResults };
+}
+
+export async function installPlugins(root: string, options: PluginInstallOptions = {}) {
+  if (options.path) {
+    return exportPlugins(root, options.path, options);
+  }
+  let scope: InstallScope = options.scope ?? 'project';
+  let selectedHosts = options.host === undefined ? undefined : parsePluginHosts(options.host);
+  let requested = options.skill ?? [];
+  const shipped = shippedSkills();
+
+  if (!options.yes) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new InputError('Use an interactive terminal or pass --yes');
+    }
+    const ui = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      process.stdout.write(workflowTitle + ' plugin installer\n\n');
+      if (!options.scope && !selectedHosts) {
+        const answer = (await ui.question('Install plugin to [1] project or [2] user profile [1]? ')).trim();
+        if (answer && answer !== '1' && answer !== '2') throw new InputError('Choose project (1) or user (2)');
+        scope = answer === '2' ? 'user' : 'project';
+      }
+      if (!selectedHosts) {
+        const answer = (await ui.question('Host [1] Codex, [2] Claude, [3] Agy or [4] All [4]? ')).trim() || '4';
+        if (!['1', '2', '3', '4'].includes(answer)) throw new InputError('Choose Codex (1), Claude (2), Agy (3) or All (4)');
+        selectedHosts = answer === '1' ? ['codex'] : answer === '2' ? ['claude'] : answer === '3' ? ['agy'] : [...pluginHosts];
+      }
+      const selected = selectSkills(shipped, requested);
+      const targets = selectedHosts.map(host => resolvePluginTarget(root, scope, host));
+      const destination = targets.map(item => item.pluginDir).join(', ');
+      const verb = options.upgrade ? 'Install/upgrade' : 'Install';
+      const answer = (await ui.question(`${verb} plugin (${selected.length} skills) in ${destination}? [y/N] `)).trim();
+      if (!/^y(?:es)?$/i.test(answer)) return { status: 'cancelled' };
+    } finally {
+      ui.close();
+    }
+  }
+
+  const hostsToInstall = selectedHosts ?? [...pluginHosts];
+  const selectedSkills = selectSkills(shipped, requested);
+  const { filePath, targetResults } = applyPluginTargets(root, scope, hostsToInstall, selectedSkills, {
+    upgrade: options.upgrade,
+    force: options.force,
+  });
 
   if (targetResults.length === 1) {
     return {
@@ -1870,5 +1903,262 @@ export function pluginStatus(root: string, options: { scope?: InstallScope; host
     manifest_exists: existsSync(filePath),
     bundle_version: bundlePackageVersion(),
     targets,
+  };
+}
+
+function hasEvolveSkillFiles(skillsDir: string): boolean {
+  if (!existsSync(skillsDir)) return false;
+  for (const name of [...shippedSkills(), ...retiredShippedSkills]) {
+    if (existsSync(join(skillsDir, name, 'SKILL.md'))) return true;
+  }
+  return false;
+}
+
+function hasEvolveAgentFiles(agentsDir: string, host: ProjectInstallHost | undefined): boolean {
+  if (!existsSync(agentsDir)) return false;
+  const ext = agentFileExtension(host);
+  for (const name of shippedAgents()) {
+    if (existsSync(join(agentsDir, `${name}${ext}`))) return true;
+  }
+  return false;
+}
+
+function isSymbolicLinkPath(path: string): boolean {
+  return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: readonly ProjectInstallHost[]) {
+  const manifest = readManifest(manifestPath(root, scope));
+  const skillTargets: InstallTarget[] = [];
+
+  if (scope === 'project') {
+    if (!hostFilter || hostFilter.includes('evolve')) {
+      const evolveTarget = projectEvolveTarget(root);
+      const recorded = Boolean(manifest.targets[resolve(evolveTarget.skillsDir)]);
+      if (
+        !isSymbolicLinkPath(evolveTarget.skillsDir)
+        && !isSymbolicLinkPath(evolveTarget.agentsDir)
+        && (
+          recorded
+          || (isRegularDirectory(evolveTarget.skillsDir) && hasEvolveSkillFiles(evolveTarget.skillsDir))
+          || (isRegularDirectory(evolveTarget.agentsDir) && hasEvolveAgentFiles(evolveTarget.agentsDir, 'evolve'))
+        )
+      ) {
+        skillTargets.push(evolveTarget);
+      }
+    }
+    if (!hostFilter) {
+      const rootTarget = projectRootTarget(root);
+      if (resolve(rootTarget.skillsDir) !== resolve(source)) {
+        const recorded = Boolean(manifest.targets[resolve(rootTarget.skillsDir)]);
+        if (
+          !isSymbolicLinkPath(rootTarget.skillsDir)
+          && !isSymbolicLinkPath(rootTarget.agentsDir)
+          && (
+            recorded
+            || (isRegularDirectory(rootTarget.skillsDir) && hasEvolveSkillFiles(rootTarget.skillsDir))
+            || (isRegularDirectory(rootTarget.agentsDir) && hasEvolveAgentFiles(rootTarget.agentsDir, undefined))
+          )
+        ) {
+          skillTargets.push(rootTarget);
+        }
+      }
+    }
+  }
+
+  const hostsToCheck: InstallHost[] = hostFilter
+    ? hostFilter.filter((host): host is InstallHost => host !== 'evolve')
+    : [...installHosts];
+
+  for (const host of hostsToCheck) {
+    const target = scopeAndHost(root, scope, host);
+    const recorded = Boolean(manifest.targets[resolve(target.skillsDir)]);
+    if (
+      !isSymbolicLinkPath(target.skillsDir)
+      && !isSymbolicLinkPath(target.agentsDir)
+      && (
+        recorded
+        || (isRegularDirectory(target.skillsDir) && hasEvolveSkillFiles(target.skillsDir))
+        || (isRegularDirectory(target.agentsDir) && hasEvolveAgentFiles(target.agentsDir, host))
+      )
+    ) {
+      skillTargets.push(target);
+    }
+  }
+
+  const pluginHostsToCheck: PluginHost[] = hostFilter
+    ? pluginHosts.filter(host => hostFilter.includes(host))
+    : [...pluginHosts];
+  const detectedPluginHosts: PluginHost[] = [];
+  for (const host of pluginHostsToCheck) {
+    const resolved = resolvePluginTarget(root, scope, host);
+    const recorded = Boolean(manifest.plugins?.[resolve(resolved.pluginDir)]);
+    if (recorded || hasPluginManifest(resolved.pluginDir)) {
+      detectedPluginHosts.push(host);
+    }
+  }
+
+  return { skillTargets, pluginHosts: detectedPluginHosts };
+}
+
+/**
+ * Auto-detect installed project and user Skill/Plugin targets and update them
+ * non-interactively with `--upgrade --prune --yes` semantics, or quick-install
+ * when no targets exist yet.
+ */
+export function updateWorkflow(root: string, options: UpdateOptions = {}) {
+  const resolvedRoot = resolve(root);
+  const requestedSkills = options.skill ?? [];
+  const selectedSkills = selectSkills(shippedSkills(), requestedSkills);
+  const requestedPluginHosts = options.plugin && options.host !== undefined ? parsePluginHosts(options.host) : undefined;
+  const requestedSkillHosts = !options.plugin && options.host !== undefined
+    ? parseInstallTargets(options.host, options.scope ?? 'project')
+    : undefined;
+  const requestedFilter: readonly ProjectInstallHost[] | undefined = options.plugin ? requestedPluginHosts : requestedSkillHosts;
+  const isSourceRepo = resolve(resolvedRoot) === resolve(bundle);
+  const scopesToScan: InstallScope[] = options.scope
+    ? [options.scope]
+    : isSourceRepo
+      ? ['user']
+      : ['project', 'user'];
+
+  const plan = new Map<InstallScope, { skillTargets: InstallTarget[]; pluginHosts: PluginHost[] }>();
+  for (const scope of scopesToScan) {
+    const detected = detectScopeTargets(resolvedRoot, scope, requestedFilter);
+    plan.set(scope, {
+      skillTargets: options.plugin ? [] : detected.skillTargets,
+      pluginHosts: detected.pluginHosts,
+    });
+  }
+
+  const hasDetectedTargets = [...plan.values()].some(
+    entry => entry.skillTargets.length > 0 || entry.pluginHosts.length > 0,
+  );
+  const mode: 'detected' | 'quick_install' = hasDetectedTargets ? 'detected' : 'quick_install';
+
+  if (options.scope) {
+    const entry = plan.get(options.scope)!;
+    if (options.plugin && requestedPluginHosts) {
+      for (const host of requestedPluginHosts) {
+        if (!entry.pluginHosts.includes(host)) entry.pluginHosts.push(host);
+      }
+    } else if (!options.plugin && requestedSkillHosts) {
+      for (const host of requestedSkillHosts) {
+        const isPluginInstalled = pluginHosts.some(candidate => candidate === host) && entry.pluginHosts.includes(host as PluginHost);
+        if (!entry.skillTargets.some(item => item.host === host) && !isPluginInstalled) {
+          entry.skillTargets.push(resolveScopeTarget(resolvedRoot, options.scope, host));
+        }
+      }
+    } else if (entry.skillTargets.length === 0 && entry.pluginHosts.length === 0) {
+      if (options.plugin) {
+        entry.pluginHosts.push(...pluginHosts);
+      } else if (options.scope === 'user') {
+        entry.skillTargets.push(...installHosts.map(host => scopeAndHost(resolvedRoot, 'user', host)));
+      } else {
+        const rootTarget = projectRootTarget(resolvedRoot);
+        if (resolve(rootTarget.skillsDir) === resolve(source)) {
+          throw new InputError('Specify --host evolve|codex|claude|agy|omp|all when updating project scope inside the source repository');
+        }
+        entry.skillTargets.push(rootTarget);
+      }
+    }
+  } else if (requestedFilter && !hasDetectedTargets) {
+    const projectDetected = resolve(resolvedRoot) !== resolve(bundle) ? detectScopeTargets(resolvedRoot, 'project') : undefined;
+    const hasProjectTargets = Boolean(projectDetected && (projectDetected.skillTargets.length > 0 || projectDetected.pluginHosts.length > 0));
+    if (options.plugin && requestedPluginHosts) {
+      const targetScope: InstallScope = hasProjectTargets ? 'project' : 'user';
+      plan.get(targetScope)!.pluginHosts.push(...requestedPluginHosts);
+    } else if (requestedSkillHosts) {
+      const targetScope: InstallScope = requestedSkillHosts.includes('evolve') || hasProjectTargets ? 'project' : 'user';
+      plan.get(targetScope)!.skillTargets.push(
+        ...requestedSkillHosts.map(host => resolveScopeTarget(resolvedRoot, targetScope, host)),
+      );
+    }
+  } else if (!hasDetectedTargets) {
+    const entry = plan.get('user')!;
+    if (options.plugin) entry.pluginHosts.push(...pluginHosts);
+    else entry.skillTargets.push(...installHosts.map(host => scopeAndHost(resolvedRoot, 'user', host)));
+  }
+
+  const skillTargetResults: Array<{
+    scope: InstallScope;
+    host?: ProjectInstallHost;
+    root: string;
+    skills_dir: string;
+    instructions: string;
+    skills: string[];
+    installed: string[];
+    upgraded: string[];
+    kept: string[];
+    pruned: string[];
+    agents_dir: string;
+    agents: { names: string[]; installed: string[]; upgraded: string[]; kept: string[]; pruned: string[] };
+    manifest_path: string;
+  }> = [];
+
+  const pluginTargetResults: Array<{
+    scope: InstallScope;
+    host: PluginHost;
+    plugin_dir: string;
+    marketplace_path?: string;
+    instructions?: string;
+    action_status: 'installed' | 'upgraded' | 'kept';
+    version: string;
+    sha256: string;
+    disk_sha256: string;
+    skills: string[];
+    agents: string[];
+    manifest_path: string;
+    next_commands: string[];
+  }> = [];
+
+  for (const scope of scopesToScan) {
+    const entry = plan.get(scope);
+    if (!entry) continue;
+    if (entry.skillTargets.length > 0) {
+      const results = applySkillTargets(resolvedRoot, scope, entry.skillTargets, requestedSkills, {
+        upgrade: true,
+        prune: true,
+        force: options.force,
+      });
+      for (const { skillsLabel: _label, ...item } of results) {
+        skillTargetResults.push({ scope, ...item });
+      }
+    }
+    if (entry.pluginHosts.length > 0) {
+      const { filePath, targetResults } = applyPluginTargets(resolvedRoot, scope, entry.pluginHosts, selectedSkills, {
+        upgrade: true,
+        force: options.force,
+      });
+      for (const item of targetResults) {
+        pluginTargetResults.push({ scope, manifest_path: filePath, ...item });
+      }
+    }
+  }
+
+  const touchedScopes = scopesToScan.filter(scope => {
+    const entry = plan.get(scope);
+    return Boolean(entry && (entry.skillTargets.length > 0 || entry.pluginHosts.length > 0));
+  });
+
+  return {
+    status: 'updated' as const,
+    mode,
+    bundle_version: bundlePackageVersion(),
+    scopes: touchedScopes,
+    skills: {
+      targets: skillTargetResults,
+      installed: [...new Set(skillTargetResults.flatMap(item => item.installed))],
+      upgraded: [...new Set(skillTargetResults.flatMap(item => item.upgraded))],
+      kept: [...new Set(skillTargetResults.flatMap(item => item.kept))],
+      pruned: [...new Set(skillTargetResults.flatMap(item => item.pruned))],
+      agents: summarizeAgentResults(skillTargetResults),
+    },
+    plugins: {
+      targets: pluginTargetResults,
+      installed: pluginTargetResults.filter(item => item.action_status === 'installed').map(item => `${item.scope}:${item.host}`),
+      upgraded: pluginTargetResults.filter(item => item.action_status === 'upgraded').map(item => `${item.scope}:${item.host}`),
+      kept: pluginTargetResults.filter(item => item.action_status === 'kept').map(item => `${item.scope}:${item.host}`),
+    },
   };
 }

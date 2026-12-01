@@ -4,6 +4,7 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 
 ## [Unreleased]
 
+- 同步上游 v0.8.0（新增 `evolve update` / `evolve skill update` 一键安装更新与 `ew-skill-design` 自进化闭环指南），适配 `.evolve/skills` 隔离目录、软链接跳过与 `omp` 宿主，保留 OpenViking 集成、个人跨项目经验与通用 CLI 发布流程。
 - 同步上游 v0.7.0（新增原生会话收尾队列 `native_closeouts`、`evolve kb closeouts|doctor|storage|feedback|harvest pending`、`evolve --version`、统一托管 `rules/AGENTS.md` 及检索/CodeGraph 修复），保留 OpenViking 集成、个人跨项目经验、通用 CLI 发布流程与 OMP 宿主支持。
 - 同步上游 v0.6.0（新增跨宿主历史信号收集 `evolve history`、Agent 原生自进化路线与 `evolve skill sync` / `validate --all`），保留 OpenViking 集成、个人跨项目经验与 OMP 宿主支持。
 - 同步上游 v0.5.0（含多宿主插件与 Marketplace 文档），保留 OpenViking 集成、个人跨项目经验与 OMP Skills 说明。
@@ -12,6 +13,22 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 - OpenViking 远端 Memory 支持 `kb get --pick`、`q-N:idx` 和批量读取，文本输出继续保存远端读取证据。
 - 共用模型客户端接纳上游响应校验，正确报告截断、仅推理输出和服务端错误。
 - OMP 会话中的知识提炼与审阅可复用 `@memory` 角色及认证，使用无工具 SDK 会话；未配置独立 HTTP 模型时自动选择，候选审批流程保持。
+
+## [0.8.0] - 2026-11-28
+
+### 中文说明
+
+- **一键快速安装与自动更新（`evolve update` / `evolve skill update`）**：默认以非交互模式（`--upgrade --prune --yes`）自动扫描并更新项目级与用户级已安装的 Skill 目录及宿主原生插件，同时清理已退役旧包；若尚未检测到任何安装，则默认快速安装到用户级全部宿主（`codex` / `claude` / `agy`），并补充对应集成与工作流测试及文档。
+- **`ew-skill-design` 自进化闭环设计指南（v0.8.0）**：新增 `references/self-evolving-loop.md`，定义面向高变异性/高频回归领域的双层自进化架构——数据层（按需 `playbooks/<domain>/` + `evolve kb` 记忆的预检检索、分层验证与去重沉淀）与流程层（`>= 2` 重复盲区才触发的受控升级提案），并同步更新包契约与静态校验清单。
+- **发布流程规范化**：更新项目发布指南 Wiki（`wiki/entries/release-guide.md`），统一后续版本发布说明为精简中英文双语格式。
+- **验证**：`npm test` 152/152 通过、`npm run test:ew-layout` 通过、`skill validate --all` 32/32 通过、`npm pack --dry-run` 354 个文件（8.6 MB）。
+
+### English Summary
+
+- **One-Command Quick Install & Auto-Update (`evolve update` / `evolve skill update`)**: Added non-interactive auto-update (`--upgrade --prune --yes` by default) that detects and upgrades installed project/user Skill directories and native host plugins while pruning retired packages, falling back to a user-level quick install across `codex`, `claude`, and `agy` when no existing installation is found, with accompanying docs and tests.
+- **Self-Evolving Loop Design Guide in `ew-skill-design` (v0.8.0)**: Added `references/self-evolving-loop.md` specifying a dual-layer architecture separating per-run data-layer evolution (`playbooks/<domain>/` + `evolve kb` episodic memory) from governed process-layer upgrades (`>= 2` repeated blind spots), and updated package contract and validation checklists.
+- **Release Process Standardization**: Updated `wiki/entries/release-guide.md` to standardize concise bilingual (ZH/EN) release notes for subsequent releases.
+- **Verification**: `npm test` 152/152 passed; `npm run test:ew-layout` passed; `skill validate --all` 32/32 passed; `npm pack --dry-run` 354 files (8.6 MB unpacked).
 
 ## [0.7.0] - 2026-11-24
 

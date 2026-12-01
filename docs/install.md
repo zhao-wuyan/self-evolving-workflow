@@ -193,11 +193,27 @@ evolve skill status --host all
 
 每个 Skill 会返回以下状态之一：`up_to_date`（与当前发布包一致）、`outdated`（本地副本已过期或有变更）、`not_installed`（尚未安装）或 `retired`（已改名或退役的历史 Evolve 包）。
 
-`status` 使用安装清单及标准目录是否存在来识别目标，结果的 `skills_dir` 给出实际目录；没有清单也能发现标准目录。OMP 项目使用 `.omp/skills/`，用户级使用 `~/.omp/agent/skills/`。手动放到其他目录不会自动识别。
+`status` 使用安装清单及标准目录是否存在来识别目标，结果的 `skills_dir` 给出实际目录；没有清单也能发现标准目录（且会忽略 `evolve skill link` 创建的本机软链接）。隔离布局使用 `.evolve/skills/`，OMP 项目使用 `.omp/skills/`，用户级使用 `~/.omp/agent/skills/`。手动放到其他目录不会自动识别。
+
+### 一键快速安装与自动更新（`evolve update` / `evolve skill update`）
+
+`evolve update`（等价别名 `evolve skill update`）默认以非交互模式运行（内置 `--upgrade --prune --yes` 语义），会自动扫描当前项目级（含 `.evolve/skills/` 隔离目录，自动跳过本机软链接）与用户级已安装的 Skill 目录和宿主原生插件并完成增量更新与退役清理；若尚未检测到任何已有安装，则默认执行用户级全宿主（`codex` / `claude` / `agy` / `omp`）快速安装：
+
+```sh
+# 自动检测并更新所有已安装的项目级与用户级 Skill / 插件（无已有安装时快速安装到用户级全部宿主）
+evolve update
+evolve skill update
+
+# 仅快速安装或更新指定范围 / 宿主 / 插件
+evolve update --scope project --host evolve
+evolve update --scope project --host all
+evolve update --scope user --host agy
+evolve update --plugin --scope project --host all
+```
 
 ### 升级已有 Skill 与清理退役旧包
 
-默认 `evolve skill install` 会跳过已存在 `SKILL.md` 的目录，避免覆盖本地文件。需要升级或清理时使用 `--upgrade` / `--prune` / `--force`：
+默认 `evolve skill install` 会跳过已存在 `SKILL.md` 的目录，避免覆盖本地文件。需要升级或清理时使用 `evolve update` 或 `--upgrade` / `--prune` / `--force`：
 
 升级来源为当前 CLI 随包 Skills，不会联网拉取上游；先升级 CLI，再检查项目状态。`--upgrade` 会替换内容不同的整个 Skill 目录，不自动合并本地或自进化修改；请先提交保存，再比较并合并。升级时沿用实际安装宿主（例如 OMP 使用 `--host omp`）；无 `--host` 的非交互项目安装只操作根目录 `skills/`。
 
