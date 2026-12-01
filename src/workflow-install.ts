@@ -1013,7 +1013,9 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
   } else {
     const allProjectTargets = [projectEvolveTarget(root), projectRootTarget(root), ...installHosts.map(host => scopeAndHost(root, scope, host))];
     const active = allProjectTargets.filter(target =>
-      Boolean(manifest.targets[resolve(target.skillsDir)]) || isRegularDirectory(target.skillsDir) || isRegularDirectory(target.agentsDir),
+      !isSymbolicLinkPath(target.skillsDir)
+      && !isSymbolicLinkPath(target.agentsDir)
+      && (Boolean(manifest.targets[resolve(target.skillsDir)]) || isRegularDirectory(target.skillsDir) || isRegularDirectory(target.agentsDir)),
     );
     targets = active.length ? active : [projectRootTarget(root)];
   }
