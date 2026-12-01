@@ -4,7 +4,7 @@ import {
   readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
@@ -182,6 +182,26 @@ export function bundlePackageVersion(): string {
   return cachedPackageVersion;
 }
 
+const textHashExtensions = new Set([
+  '.md', '.txt', '.json', '.yml', '.yaml', '.toml', '.mjs', '.cjs', '.js', '.ts',
+  '.py', '.sh', '.cmd', '.bat', '.ps1', '.css', '.html', '.svg', '.xml', '.ini', '.conf',
+]);
+
+function normalizeTextBytesForHash(bytes: Buffer, filePath?: string): Buffer {
+  // 含 NUL 字节或非文本扩展名的文件按原始字节计算，避免误伤二进制内容。
+  if (bytes.includes(0)) return bytes;
+  const ext = filePath ? extname(filePath).toLowerCase() : '.md';
+  if (filePath && ext && !textHashExtensions.has(ext)) return bytes;
+  if (!bytes.includes(0x0d)) return bytes;
+  const out = Buffer.allocUnsafe(bytes.length);
+  let len = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x0d && i + 1 < bytes.length && bytes[i + 1] === 0x0a) continue;
+    out[len++] = bytes[i];
+  }
+  return len === bytes.length ? bytes : out.subarray(0, len);
+}
+
 function directorySha256(rootDir: string): string {
   const hash = createHash('sha256');
   const walk = (dir: string, prefix: string) => {
@@ -195,7 +215,7 @@ function directorySha256(rootDir: string): string {
         walk(full, rel);
       } else if (entry.isFile()) {
         hash.update(`file:${rel}\n`);
-        hash.update(readFileSync(full));
+        hash.update(normalizeTextBytesForHash(readFileSync(full), rel));
       }
     }
   };
@@ -322,7 +342,8 @@ function shippedAgents() {
 }
 
 function contentSha256(content: Buffer | string): string {
-  return createHash('sha256').update(content).digest('hex');
+  const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  return createHash('sha256').update(normalizeTextBytesForHash(bytes)).digest('hex');
 }
 
 function agentFileExtension(host: ProjectInstallHost | undefined): '.toml' | '.md' {
