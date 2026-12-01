@@ -488,6 +488,15 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
     setWorkingMessage() {},
     async select(title, options) {
       selectCalls++;
+      if (title.includes('检测到已有 Skills 目录')) {
+        assert.match(title, /\.agents\/skills\//);
+        assert.equal(options.length, 4);
+        assert.match(options[0], /^复用已有目录 \.agents\/skills\//);
+        assert.match(options[1], /^切换到 \.evolve\/skills\//);
+        assert.match(options[2], /^切换到 \.omp\/skills\//);
+        assert.match(options[3], /^切换到 skills\//);
+        return options[0];
+      }
       assert.match(title, /Skills 安装目录/);
       assert.equal(options.length, 4);
       assert.match(options[0], /^\.evolve\/skills\//);
@@ -527,14 +536,14 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
   assert.equal(existsSync(join(f.root, '.omp/agents')), false);
   assert.equal(existsSync(join(f.root, '.omp/skills')), false);
 
-  // 模拟上次初始化安装后留下的 .agents/skills 原版包，本次确认后应直接复用不弹目录选择器。
+  // 模拟上次初始化安装后留下的 .agents/skills 原版包，本次应弹出“复用 / 切换”选择器，选首项复用。
   f.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');
   approve = true;
   approveInstructions = true;
   approveExperience = true;
   const selectBeforeReuse = selectCalls;
   await handler('', ctx);
-  assert.equal(selectCalls, selectBeforeReuse);
+  assert.equal(selectCalls, selectBeforeReuse + 1);
   assert.match(output, /项目初始化完成/);
   assert.match(output, /Skills 目录：\.agents\/skills\//);
   assert.match(output, /引导规则：已补齐 AGENTS\.md/);
@@ -1017,4 +1026,147 @@ test('OMP /evolve-init update previews project changes, warns on dirty trees, co
   assert.equal(existsSync(join(f.root, '.evolve/skills/team-swarm')), false);
   assert.equal(existsSync(join(f.root, '.agents/skills/ew-knowledge/SKILL.md')), true);
   assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
+});
+
+test('OMP /evolve-init offers reuse or directory switch when an existing skills root is present', async t => {
+  const f = fixture('evolve-omp-init-switch-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  f.git('rm', '-rfq', 'skills');
+  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+  f.git('commit', '-qm', '清空根目录 skills');
+
+  // 准备已提交到 Git 的旧目录 .agents/skills，包含修改过的随包 Skill、退役包与用户自定义文件。
+  f.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');
+  const oldSkillFile = join(f.root, '.agents/skills/ew-knowledge/SKILL.md');
+  writeFileSync(oldSkillFile, readFileSync(oldSkillFile, 'utf8') + '\n<!-- custom project edit -->\n', 'utf8');
+  f.write('.agents/skills/team-swarm/SKILL.md', '---\nname: team-swarm\n---\n');
+  f.write('.agents/skills/my-custom-skill/SKILL.md', '---\nname: my-custom-skill\n---\n');
+  f.write('.agents/agents/my-custom-agent.md', '# My Custom Agent\n');
+  f.git('add', '.agents/skills', '.agents/agents');
+  f.git('commit', '-qm', '提交旧版 .agents/skills');
+  const headBefore = f.git('rev-parse', 'HEAD');
+
+  const h = harness(f.root);
+  const { handler: initHandler } = h.commands['evolve-init'];
+  let output = '';
+  let lastLevel = 'info';
+  let desiredPick = 'reuse';
+  let confirmBodies = [];
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = message; lastLevel = level; },
+    async select(title, options) {
+      if (title.includes('检测到已有 Skills 目录')) {
+        if (desiredPick === 'reuse') return options.find(item => item.startsWith('复用已有目录'));
+        return options.find(item => item.includes(desiredPick));
+      }
+      if (title.includes('软链接')) return options.find(item => item.includes('.agents/'));
+      return options[0];
+    },
+    async confirm(_title, body) {
+      confirmBodies.push(body);
+      return true;
+    },
+  } });
+
+  // 1. 选择“复用已有目录”时保持在 .agents/skills/。
+  await initHandler('', ctx);
+  assert.equal(lastLevel, 'info');
+  assert.match(output, /Skills 目录：\.agents\/skills\//);
+  assert.equal(existsSync(join(f.root, '.evolve/skills')), false);
+  assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
+
+  // 2. 重新运行并选择“切换到 .evolve/skills/”：保留本地定制、清理旧随包文件、保留自定义文件，且不自动提交 Git。
+  confirmBodies = [];
+  desiredPick = '切换到 .evolve/skills/';
+  await initHandler('', ctx);
+  assert.equal(lastLevel, 'info');
+  assert.match(confirmBodies[0], /原 Skills 目录：\.agents\/skills\//);
+  assert.match(confirmBodies[0], /新 Skills 目录：\.evolve\/skills\/（切换目录）/);
+  assert.match(confirmBodies[0], /已提交到 Git/);
+  assert.match(output, /目录切换：已从 \.agents\/skills\/ 迁移到 \.evolve\/skills\//);
+  assert.match(output, /Skills 目录：\.evolve\/skills\//);
+  assert.match(output, /仍在 Git 索引中/);
+  assert.equal(f.git('rev-parse', 'HEAD'), headBefore);
+  assert.match(readFileSync(join(f.root, '.evolve/skills/ew-knowledge/SKILL.md'), 'utf8'), /custom project edit/);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(existsSync(join(f.root, '.evolve/agents/workflow-executor.md')), true);
+  assert.equal(existsSync(join(f.root, '.agents/skills/ew-knowledge')), false);
+  assert.equal(existsSync(join(f.root, '.agents/skills/team-swarm')), false);
+  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), false);
+  assert.equal(existsSync(join(f.root, '.agents/skills/my-custom-skill/SKILL.md')), true);
+  assert.equal(existsSync(join(f.root, '.agents/agents/my-custom-agent.md')), true);
+
+  const manifest = JSON.parse(readFileSync(join(f.root, '.evolve/install-manifest.json'), 'utf8'));
+  const targetKeys = Object.keys(manifest.targets).map(key => key.replace(/\\/g, '/'));
+  assert.ok(targetKeys.some(key => key.endsWith('/.evolve/skills')));
+  assert.equal(targetKeys.some(key => key.endsWith('/.agents/skills')), false);
+
+  // 3. 提交切换后的目录、移除自定义 .agents 并建立软链接后，尝试切回软链接目标 .agents/skills/ 应被安全拦截。
+  f.git('rm', '-rfq', '.agents');
+  f.git('add', '.gitignore', '.evolve/skills', '.evolve/agents', 'AGENTS.md');
+  f.git('commit', '-qm', '提交切换到 .evolve/skills');
+  await initHandler('link apply agy', ctx);
+  assert.equal(lastLevel, 'info');
+  desiredPick = '切换到 .agents/skills/';
+  await initHandler('', ctx);
+  assert.equal(lastLevel, 'error');
+  assert.match(output, /当前是软链接/);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/ew-knowledge/SKILL.md')), true);
+});
+
+test('OMP /evolve-init openviking supports switching from untracked skills root and blocks tracked switch before commit', async t => {
+  const server = await protocol(t);
+  const previousExperienceConfig = process.env.EVOLVE_EXPERIENCE_CONFIG;
+  t.after(() => {
+    if (previousExperienceConfig === undefined) delete process.env.EVOLVE_EXPERIENCE_CONFIG;
+    else process.env.EVOLVE_EXPERIENCE_CONFIG = previousExperienceConfig;
+  });
+
+  // 1. 未提交到 Git 的 .agents/skills 可在 /evolve-init openviking 中直接切换到 .evolve/skills/。
+  const f1 = projectFixture(t, server, { profile: false });
+  process.env.EVOLVE_EXPERIENCE_CONFIG = join(f1.root, '.agent-memory', 'experience-switch-untracked.json');
+  const h1 = harness(f1.root);
+  f1.dispose(() => closeHarnesses(f1.root));
+  f1.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');
+  let output1 = '';
+  const ctx1 = Object.assign(h1.ctx, { hasUI: true, ui: {
+    notify(message, level) { assert.equal(level, 'info', message); output1 = message; },
+    async select(title, options) {
+      if (title.includes('检测到已有 Skills 目录')) return options.find(item => item.includes('切换到 .evolve/skills/'));
+      if (title.includes('软链接')) return options[0];
+      return options[0];
+    },
+    async confirm(title) {
+      if (title.includes('个人经验')) return false;
+      return true;
+    },
+  } });
+  await h1.commands['evolve-init'].handler('openviking', ctx1);
+  assert.match(output1, /项目初始化完成/);
+  assert.match(output1, /Skills 目录：\.evolve\/skills\//);
+  assert.equal(existsSync(join(f1.root, '.agents/skills')), false);
+  assert.equal(existsSync(join(f1.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(existsSync(join(f1.root, '.evolve/agents/workflow-executor.md')), true);
+
+  // 2. 已提交到 Git 的 .agents/skills 在 /evolve-init openviking 中选择切换时，应安全提示先跑 /evolve-init 并提交。
+  const f2 = projectFixture(t, server, { profile: false });
+  process.env.EVOLVE_EXPERIENCE_CONFIG = join(f2.root, '.agent-memory', 'experience-switch-tracked.json');
+  const h2 = harness(f2.root);
+  f2.dispose(() => closeHarnesses(f2.root));
+  f2.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');
+  f2.git('add', '.agents/skills');
+  f2.git('commit', '-qm', '提交 .agents/skills');
+  const headBefore2 = f2.git('rev-parse', 'HEAD');
+  let output2 = '';
+  let confirmCalls2 = 0;
+  const ctx2 = Object.assign(h2.ctx, { hasUI: true, ui: {
+    notify(message, level) { assert.equal(level, 'info', message); output2 = message; },
+    async select(_title, options) { return options.find(item => item.includes('切换到 .evolve/skills/')); },
+    async confirm() { confirmCalls2++; return true; },
+  } });
+  await h2.commands['evolve-init'].handler('openviking', ctx2);
+  assert.equal(confirmCalls2, 0);
+  assert.match(output2, /请先运行 \/evolve-init 完成目录切换并提交 Git 变更/);
+  assert.equal(f2.git('rev-parse', 'HEAD'), headBefore2);
+  assert.equal(existsSync(join(f2.root, '.evolve/skills')), false);
 });

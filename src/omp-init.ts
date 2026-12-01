@@ -1,5 +1,9 @@
-import { realpathSync } from 'node:fs';
-import { InputError } from './common.js';
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  realpathSync, rmdirSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { InputError, evolveDir } from './common.js';
 import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
 import { formatSkillLinkSummary, linkHostChoices, parseLinkArgs, selectLinkHost } from './omp-link.js';
 import { handleOmpMigration } from './omp-migrate.js';
@@ -8,7 +12,10 @@ import { handleOmpUpdate, updateCompletions } from './omp-update.js';
 import { gitText } from './openviking/git.js';
 import { inspectInitSkillRoots, type OpenVikingSkillTarget } from './openviking/lifecycle.js';
 import { manageEvolveIgnore } from './workflow-ignore.js';
-import { installSkills, projectInstructionPlan, provisionProjectInstructions, type ProjectInstallHost } from './workflow-install.js';
+import {
+  installSkills, installStatus, projectInstructionPlan, provisionProjectInstructions,
+  renameWithRetry, shippedSkillNames, type ProjectInstallHost,
+} from './workflow-install.js';
 import { manageSkillLinks } from './workflow-link.js';
 import { workflowHead } from './workflow-skills.js';
 
@@ -52,12 +59,209 @@ export interface SelectedSkillTarget {
   dir: string;
   agentsDir?: string;
   reused: boolean;
+  previousDir?: string;
+}
+
+export interface SkillDirMigrationResult {
+  fromDir: string;
+  toDir: string;
+  movedSkills: string[];
+  removedRetiredSkills: string[];
+  removedAgents: string[];
+  removedEmptyDirs: string[];
+  oldDirTracked: boolean;
 }
 
 export interface LocalInitPostStepResult {
   ignoreStatus?: string;
   linkStatus?: string;
   instructionsStatus?: string;
+}
+
+const RM_RETRY_OPTIONS = { maxRetries: 5, retryDelay: 50 } as const;
+
+function normalizePathKey(path: string): string {
+  const resolved = resolve(path);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function moveDirectory(src: string, dest: string): void {
+  mkdirSync(dirname(dest), { recursive: true });
+  try {
+    renameWithRetry(src, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EXDEV') throw error;
+    cpSync(src, dest, { recursive: true, force: false, errorOnExist: true });
+    rmSync(src, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+  }
+}
+
+function removeIfEmptyRegularDir(dir: string, protectedKeys: ReadonlySet<string>): boolean {
+  if (protectedKeys.has(normalizePathKey(dir))) return false;
+  const info = lstatSync(dir, { throwIfNoEntry: false });
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return false;
+  if (readdirSync(dir).length > 0) return false;
+  rmdirSync(dir);
+  return true;
+}
+
+function removeManifestTarget(manifestFile: string, oldSkillsAbs: string): void {
+  if (!existsSync(manifestFile)) return;
+  let parsed: { schema_version?: string; targets?: Record<string, unknown>; [key: string]: unknown };
+  try {
+    parsed = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  } catch {
+    return;
+  }
+  if (!parsed?.targets || typeof parsed.targets !== 'object') return;
+  const oldKey = normalizePathKey(oldSkillsAbs);
+  let changed = false;
+  for (const key of Object.keys(parsed.targets)) {
+    if (normalizePathKey(key) === oldKey) {
+      delete parsed.targets[key];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const temp = join(dirname(manifestFile), `.evolve-manifest-${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(temp, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+    renameWithRetry(temp, manifestFile);
+  } finally {
+    rmSync(temp, { force: true, ...RM_RETRY_OPTIONS });
+  }
+}
+
+export function hasTrackedEvolveSkills(root: string, skillsDir: string): boolean {
+  const rel = skillsDir.replace(/\/+$/, '');
+  const shipped = new Set(shippedSkillNames());
+  try {
+    const out = gitText(root, ['ls-files', '--', `${rel}/`]);
+    if (!out) return false;
+    return out.split(/\r?\n/).some(file => {
+      if (!file.startsWith(`${rel}/`)) return false;
+      const pkg = file.slice(rel.length + 1).split('/')[0];
+      return Boolean(pkg && shipped.has(pkg));
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function migrateSkillDirectory(
+  root: string,
+  fromDir: string,
+  toDir: string,
+  toAgentsDir?: string,
+): SkillDirMigrationResult {
+  const fromRel = fromDir.replace(/\/+$/, '');
+  const toRel = toDir.replace(/\/+$/, '');
+  const fromSkillsAbs = resolve(root, fromRel);
+  const toSkillsAbs = resolve(root, toRel);
+  const oldDirTracked = hasTrackedEvolveSkills(root, fromDir);
+
+  if (normalizePathKey(fromSkillsAbs) === normalizePathKey(toSkillsAbs)) {
+    return {
+      fromDir, toDir, movedSkills: [], removedRetiredSkills: [],
+      removedAgents: [], removedEmptyDirs: [], oldDirTracked,
+    };
+  }
+
+  const fromInfo = lstatSync(fromSkillsAbs, { throwIfNoEntry: false });
+  if (fromInfo?.isSymbolicLink()) {
+    throw new InputError(`原目录 ${fromDir} 是软链接，无法直接迁移。`);
+  }
+  const toInfo = lstatSync(toSkillsAbs, { throwIfNoEntry: false });
+  if (toInfo?.isSymbolicLink()) {
+    throw new InputError(`目标目录 ${toDir} 当前是软链接，请先运行 /evolve-init link remove 清理后再切换目录。`);
+  }
+  const toAgentsAbs = toAgentsDir ? resolve(root, toAgentsDir.replace(/\/+$/, '')) : undefined;
+  if (toAgentsAbs && lstatSync(toAgentsAbs, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new InputError(`目标 Agents 目录 ${toAgentsDir} 当前是软链接，请先运行 /evolve-init link remove 清理后再切换目录。`);
+  }
+
+  const status = installStatus(root, { scope: 'project' });
+  const matchedTarget = status.targets.find(item => normalizePathKey(item.skills_dir) === normalizePathKey(fromSkillsAbs));
+
+  const skillsToMove: string[] = [];
+  const retiredToRemove: string[] = [];
+  if (matchedTarget) {
+    for (const skill of matchedTarget.skills) {
+      if (!skill.on_disk) continue;
+      if (skill.status === 'retired') retiredToRemove.push(skill.name);
+      else skillsToMove.push(skill.name);
+    }
+  } else if (fromInfo?.isDirectory()) {
+    for (const name of shippedSkillNames()) {
+      if (existsSync(join(fromSkillsAbs, name, 'SKILL.md'))) skillsToMove.push(name);
+    }
+  }
+
+  for (const name of skillsToMove) {
+    const dest = join(toSkillsAbs, name);
+    if (lstatSync(dest, { throwIfNoEntry: false })) {
+      throw new InputError(`目标目录 ${toDir} 已存在 ${name}，为避免覆盖本地文件已中止目录切换。`);
+    }
+  }
+
+  const movedSkills: string[] = [];
+  for (const name of skillsToMove) {
+    const src = join(fromSkillsAbs, name);
+    const dest = join(toSkillsAbs, name);
+    moveDirectory(src, dest);
+    movedSkills.push(name);
+  }
+
+  const removedRetiredSkills: string[] = [];
+  for (const name of retiredToRemove) {
+    const src = join(fromSkillsAbs, name);
+    if (lstatSync(src, { throwIfNoEntry: false })) {
+      rmSync(src, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+      removedRetiredSkills.push(name);
+    }
+  }
+
+  const removedAgents: string[] = [];
+  const oldAgentsAbs = matchedTarget ? resolve(matchedTarget.agents_dir) : undefined;
+  const shouldCleanOldAgents = Boolean(
+    matchedTarget
+    && oldAgentsAbs
+    && (!toAgentsAbs || normalizePathKey(oldAgentsAbs) !== normalizePathKey(toAgentsAbs))
+    && !lstatSync(oldAgentsAbs, { throwIfNoEntry: false })?.isSymbolicLink(),
+  );
+  if (matchedTarget && oldAgentsAbs && shouldCleanOldAgents) {
+    const ext = matchedTarget.host === 'codex' ? '.toml' : '.md';
+    for (const agent of matchedTarget.agents) {
+      if (!agent.on_disk) continue;
+      const file = join(oldAgentsAbs, `${agent.name}${ext}`);
+      const fileInfo = lstatSync(file, { throwIfNoEntry: false });
+      if (fileInfo && !fileInfo.isSymbolicLink() && fileInfo.isFile()) {
+        rmSync(file, { force: true, ...RM_RETRY_OPTIONS });
+        removedAgents.push(agent.name);
+      }
+    }
+  }
+
+  const protectedKeys = new Set([normalizePathKey(root), normalizePathKey(evolveDir(root))]);
+  const removedEmptyDirs: string[] = [];
+  if (removeIfEmptyRegularDir(fromSkillsAbs, protectedKeys)) removedEmptyDirs.push(fromRel);
+  if (oldAgentsAbs && shouldCleanOldAgents && removeIfEmptyRegularDir(oldAgentsAbs, protectedKeys)) {
+    removedEmptyDirs.push(oldAgentsAbs);
+  }
+  const oldParent = dirname(fromSkillsAbs);
+  if (removeIfEmptyRegularDir(oldParent, protectedKeys)) removedEmptyDirs.push(oldParent);
+
+  removeManifestTarget(status.manifest_path, fromSkillsAbs);
+
+  return {
+    fromDir,
+    toDir,
+    movedSkills,
+    removedRetiredSkills,
+    removedAgents,
+    removedEmptyDirs,
+    oldDirTracked,
+  };
 }
 
 export const skillDirChoices: ReadonlyArray<SkillDirChoice> = [
@@ -99,6 +303,30 @@ export async function chooseSkillTarget(
   if (existingRoots.length === 1) {
     const dir = `${existingRoots[0]}/`;
     const matched = skillDirChoices.find(item => item.dir === dir);
+    if (typeof ctx.ui.select === 'function') {
+      const reuseHint = matched ? '保持现有位置，仅补齐缺失的随包 Skills' : '保持现有位置，不移动旧目录';
+      const reuseLabel = `复用已有目录 ${dir}（${reuseHint}）`;
+      const switchOptions = skillDirChoices
+        .filter(item => item.dir !== dir)
+        .map(item => ({ label: `切换到 ${item.label}`, choice: item }));
+      const picked = await ctx.ui.select(
+        `检测到已有 Skills 目录 ${dir}，选择复用或切换安装目录`,
+        [reuseLabel, ...switchOptions.map(item => item.label)],
+      );
+      if (!picked) return undefined;
+      if (picked === reuseLabel) {
+        return { target: matched?.target, dir, agentsDir: matched?.agentsDir, reused: true };
+      }
+      const switched = switchOptions.find(item => item.label === picked);
+      if (!switched) throw new InputError('未知的 Skills 安装目录选项');
+      return {
+        target: switched.choice.target,
+        dir: switched.choice.dir,
+        agentsDir: switched.choice.agentsDir,
+        reused: false,
+        previousDir: dir,
+      };
+    }
     return { target: matched?.target, dir, agentsDir: matched?.agentsDir, reused: true };
   }
   if (typeof ctx.ui.select === 'function') {
@@ -172,7 +400,12 @@ export async function maybeLinkLocalHosts(
       ? `已链接 ${created.join('、')}（已写入 .git/info/exclude${note}）`
       : `未新增链接${note}`;
   } catch (error) {
-    return `未建立（${error instanceof Error ? error.message : String(error)}）`;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith('Refusing to link over Git-tracked path:')) {
+      const trackedPath = message.slice('Refusing to link over Git-tracked path:'.length).trim();
+      return `未建立（${trackedPath} 仍在 Git 索引中；请先提交旧目录移除变更后，再运行 /evolve-init link 建立软链接）`;
+    }
+    return `未建立（${message}）`;
   }
 }
 
@@ -332,21 +565,35 @@ export function registerOmpInit(api: OmpExtensionApi) {
 
         const skillsRoot = choice.dir.replace(/\/$/, '');
         const isPluginReuse = choice.reused && !choice.target && skillsRoot !== 'skills';
-        const effect = isPluginReuse
-          ? `检测到已有插件目录 ${choice.dir}，将保留现有 Skill 文件，仅继续执行本地 .gitignore、软链接与引导检查。`
-          : choice.reused
-            ? `将在已有目录 ${choice.dir} 中补齐缺失的随包 Skills（不覆盖本地修改），仅写入工作区，不自动提交 Git。`
-            : `将安装项目 Skills 到 ${choice.dir}（Agents 到 ${choice.agentsDir ?? '.evolve/agents/'}），仅写入工作区，不自动提交 Git。`;
+        const switching = Boolean(choice.previousDir);
+        const trackedBeforeSwitch = choice.previousDir ? hasTrackedEvolveSkills(root, choice.previousDir) : false;
+        const effect = switching
+          ? [
+            `将把 ${choice.previousDir} 中已有的随包 Skills 迁移到 ${choice.dir}（保留本地修改并补齐缺失的随包 Skills），清理旧目录中的随包 Skills 与 Agents（保留自定义文件），仅写入工作区，不自动提交 Git。`,
+            ...(trackedBeforeSwitch ? ['旧目录包含已提交到 Git 的文件，切换后请检查 git status 并提交变更。'] : []),
+          ].join('\n')
+          : isPluginReuse
+            ? `检测到已有插件目录 ${choice.dir}，将保留现有 Skill 文件，仅继续执行本地 .gitignore、软链接与引导检查。`
+            : choice.reused
+              ? `将在已有目录 ${choice.dir} 中补齐缺失的随包 Skills（不覆盖本地修改），仅写入工作区，不自动提交 Git。`
+              : `将安装项目 Skills 到 ${choice.dir}（Agents 到 ${choice.agentsDir ?? '.evolve/agents/'}），仅写入工作区，不自动提交 Git。`;
 
-        if (!await ctx.ui.confirm('确认纯本地初始化 Evolve 项目工作流？', [
+        const confirmLines = [
           `项目：${root}`,
-          `Skills 目录：${choice.dir}${choice.reused ? '（复用已有目录）' : ''}`,
+          ...(choice.previousDir
+            ? [`原 Skills 目录：${choice.previousDir}`, `新 Skills 目录：${choice.dir}（切换目录）`]
+            : [`Skills 目录：${choice.dir}${choice.reused ? '（复用已有目录）' : ''}`]),
           '',
           effect,
-        ].join('\n'))) {
+        ];
+        if (!await ctx.ui.confirm('确认纯本地初始化 Evolve 项目工作流？', confirmLines.join('\n'))) {
           ctx.ui.notify('已取消，未初始化项目。', 'info');
           return;
         }
+
+        const migrated = choice.previousDir
+          ? migrateSkillDirectory(root, choice.previousDir, choice.dir, choice.agentsDir)
+          : undefined;
 
         const installed = isPluginReuse
           ? undefined
@@ -356,17 +603,24 @@ export function registerOmpInit(api: OmpExtensionApi) {
         const installLine = !installed
           ? '已复用现有插件目录'
           : `新增 ${installed.installed.length} 个、保留 ${installed.kept.length} 个`;
+        const switchLine = migrated
+          ? `已从 ${migrated.fromDir} 迁移到 ${migrated.toDir}（迁移 ${migrated.movedSkills.length} 个随包 Skills${migrated.removedAgents.length ? `，清理 ${migrated.removedAgents.length} 个旧随包 Agents` : ''}）`
+          : undefined;
+        const nextStepLine = migrated?.oldDirTracked
+          ? '下一步：检查 git status 并提交旧目录移除与新目录变更；提交后如需本机软链接可运行 /evolve-init link，后续如需 OpenViking 同步可运行 /evolve-init openviking。'
+          : '下一步：检查变更后提交到 Git；后续如需接入 OpenViking 同步，可直接运行 /evolve-init openviking。';
 
         const lines = [
           '本地项目初始化完成',
           '',
+          ...(switchLine ? [`• 目录切换：${switchLine}`] : []),
           `• Skills 目录：${choice.dir}（${installLine}）`,
           ...(choice.agentsDir ? [`• Agents 目录：${choice.agentsDir}`] : []),
           ...(post.ignoreStatus ? [`• 忽略规则：${post.ignoreStatus}`] : []),
           ...(post.linkStatus ? [`• 本地软链接：${post.linkStatus}`] : []),
           ...(post.instructionsStatus ? [`• 引导规则：${post.instructionsStatus}`] : []),
           '',
-          '下一步：检查变更后提交到 Git；后续如需接入 OpenViking 同步，可直接运行 /evolve-init openviking。',
+          nextStepLine,
         ];
         ctx.ui.notify(lines.join('\n'), 'info');
       } catch (error) {
