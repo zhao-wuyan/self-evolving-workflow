@@ -927,6 +927,21 @@ test('evolve isolated layout (.evolve/skills + .evolve/agents), AGENTS.md CLI gu
     assert.equal(statusTargets.length, 1);
     assert.equal(statusTargets[0].host, 'evolve');
 
+    // 即使 .evolve/install-manifest.json 残留迁移前的 .agents/skills 旧记录，软链接目录也不应被 status/update 误列。
+    const manifestFile = join(f.root, '.evolve', 'install-manifest.json');
+    const manifestData = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    const linkedSkillsDir = join(f.root, '.agents', 'skills');
+    manifestData.targets[linkedSkillsDir] = {
+      ...manifestData.targets[join(f.root, '.evolve', 'skills')],
+      host: 'agy',
+      skills_dir: linkedSkillsDir,
+      agents_dir: join(f.root, '.agents', 'agents'),
+    };
+    writeFileSync(manifestFile, JSON.stringify(manifestData, null, 2) + '\n', 'utf8');
+    const statusWithStaleManifest = f.evolve('skill', 'status', '--scope', 'project').targets;
+    assert.equal(statusWithStaleManifest.length, 1);
+    assert.equal(statusWithStaleManifest[0].host, 'evolve');
+
     // `evolve update --scope project` 仅更新真实 .evolve/skills 目录，跳过软链接宿主目录。
     const evolveSkill = join(f.root, '.evolve', 'skills', 'ew-knowledge', 'SKILL.md');
     const originalEvolveSkill = readFileSync(evolveSkill, 'utf8');
