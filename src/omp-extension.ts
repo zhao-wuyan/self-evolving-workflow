@@ -5,6 +5,7 @@ import { KnowledgeReads } from './knowledge-reads.js';
 import { knowledgeSourceFingerprint, openKnowledgeSources, type KnowledgeSources } from './knowledge-sources.js';
 import { registerOmpExperience } from './omp-experience.js';
 import { registerOmpIgnore } from './omp-ignore.js';
+import { registerOmpLink } from './omp-link.js';
 import { registerOmpMigration } from './omp-migrate.js';
 import { registerOmpOpenViking } from './omp-openviking.js';
 import { registerOmpStatus } from './omp-status.js';
@@ -61,6 +62,7 @@ function latestAssociation(ctx: OmpContext, store: WorkflowStore): HostKnowledge
 export default function ompExtension(api: OmpExtensionApi) {
   registerOmpExperience(api);
   registerOmpIgnore(api);
+  registerOmpLink(api);
   registerOmpMigration(api);
   registerOmpOpenViking(api);
   registerOmpStatus(api);

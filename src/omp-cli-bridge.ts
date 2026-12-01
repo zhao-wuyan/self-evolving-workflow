@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './common.js';
 
 const commands: Record<string, true> = { session: true, run: true, skill: true, experience: true, openviking: true, kb: true, code: true, history: true };
-const skillActions: Record<string, true> = { list: true, install: true, sync: true, status: true, validate: true, inspect: true, workflows: true };
+const skillActions: Record<string, true> = { list: true, install: true, sync: true, status: true, link: true, unlink: true, validate: true, inspect: true, workflows: true };
 const codeActions: Record<string, true> = { build: true, sync: true, search: true, graph: true, callers: true, callees: true, trace: true };
 const historyActions: Record<string, true> = { collect: true, list: true, search: true, show: true };
 
@@ -30,7 +30,7 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
     throw new InputError('Supply a workflow control argv array (session/run/skill/code/history/kb/experience/openviking/--help/--version)');
   }
   if (argv[0] === 'skill' && !Object.hasOwn(skillActions, argv[1] ?? 'list')) {
-    throw new InputError('OMP supports Skill list/install/sync/status/validate/inspect/workflows');
+    throw new InputError('OMP supports Skill list/install/sync/status/link/unlink/validate/inspect/workflows');
   }
   if (argv[0] === 'code' && !Object.hasOwn(codeActions, argv[1] ?? '')) {
     throw new InputError('OMP supports Code Graph build/sync/search/graph/callers/callees/trace');

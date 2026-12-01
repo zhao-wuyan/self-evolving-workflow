@@ -487,9 +487,10 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
     async select(title, options) {
       selectCalls++;
       assert.match(title, /Skills 安装目录/);
-      assert.equal(options.length, 3);
-      assert.match(options[0], /^\.agents\/skills\//);
-      assert.match(options[1], /^\.omp\/skills\//);
+      assert.equal(options.length, 4);
+      assert.match(options[0], /^\.evolve\/skills\//);
+      assert.match(options[1], /^\.agents\/skills\//);
+      assert.match(options[2], /^\.omp\/skills\//);
       return selectedDir === undefined ? undefined : options[selectedDir];
     },
     async confirm(title, message) {
@@ -791,7 +792,7 @@ test('OMP OpenViking initialization lets user pick .omp/skills via selector and 
   let output;
   const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
     notify(message, level) { assert.equal(level, 'info', message); output = message; },
-    async select(_title, options) { return options[1]; },
+    async select(_title, options) { return options.find(item => item.includes('.omp/skills/')); },
     async confirm(title) {
       if (title.includes('引导规则') || title.includes('个人经验')) return false;
       return true;
@@ -806,4 +807,69 @@ test('OMP OpenViking initialization lets user pick .omp/skills via selector and 
   assert.equal(existsSync(join(f.root, '.omp/agent/agents')), false);
   assert.equal(existsSync(join(f.root, '.agents/skills')), false);
   assert.equal(existsSync(join(f.root, 'AGENTS.md')), false);
+});
+
+test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents, offers local host linking, and /evolve-link manages exclude', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { profile: false });
+  const previousExperienceConfig = process.env.EVOLVE_EXPERIENCE_CONFIG;
+  process.env.EVOLVE_EXPERIENCE_CONFIG = join(f.root, '.agent-memory', 'experience-evolve-link.json');
+  t.after(() => {
+    if (previousExperienceConfig === undefined) delete process.env.EVOLVE_EXPERIENCE_CONFIG;
+    else process.env.EVOLVE_EXPERIENCE_CONFIG = previousExperienceConfig;
+  });
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  const { handler } = h.commands['evolve-openviking'];
+  const { handler: linkHandler } = h.commands['evolve-link'];
+  const selectTitles = [];
+  let output;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { assert.equal(level, 'info', message); output = message; },
+    async select(title, options) {
+      selectTitles.push(title);
+      if (title.includes('安装目录')) return options[0];
+      if (title.includes('软链接')) return options.find(item => item.includes('.agents/'));
+      return options[0];
+    },
+    async confirm(title) {
+      if (title.includes('个人经验')) return false;
+      return true;
+    },
+  } });
+
+  await handler('', ctx);
+  assert.equal(selectTitles.length, 2);
+  assert.match(selectTitles[0], /Skills 安装目录/);
+  assert.match(selectTitles[1], /软链接/);
+  assert.match(output, /项目初始化完成/);
+  assert.match(output, /Skills 目录：\.evolve\/skills\//);
+  assert.match(output, /Agents 目录：\.evolve\/agents\//);
+  assert.match(output, /本地软链接：已链接 \.agents\/skills、\.agents\/agents/);
+  assert.match(output, /引导规则：已补齐 AGENTS\.md/);
+
+  // .evolve/skills 与 .evolve/agents 均写入本地 Git 基线，且 .evolve/agents 不上传 OpenViking 远端。
+  assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(existsSync(join(f.root, '.evolve/agents/workflow-executor.md')), true);
+  assert.match(f.git('ls-tree', '-r', '--name-only', 'HEAD', '--', '.evolve/agents'), /\.evolve\/agents\/workflow-executor\.md/);
+  const project = JSON.parse(f.git('show', 'HEAD:.evolve/openviking.json'));
+  const { head } = await readProjectHead(f.client, project);
+  const release = await loadRelease(f.client, project, head.release_id);
+  assert.ok(release.files.some(file => file.path === '.evolve/skills/ew-orchestrate/SKILL.md'));
+  assert.equal(release.files.some(file => file.path.startsWith('.evolve/agents/')), false);
+
+  // 本地软链接可用、受 .git/info/exclude 忽略且工作区对软链接目录干净。
+  assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
+  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), true);
+  assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
+  assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /Activation guard/i);
+  assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /\.evolve\/skills\//);
+
+  // /evolve-link status 与 remove 闭环。
+  await linkHandler('status', ctx);
+  assert.match(output, /\.agents\/skills -> \.evolve\/skills：已建立链接/);
+  await linkHandler('remove agy', ctx);
+  assert.match(output, /\.agents\/skills -> \.evolve\/skills：已移除/);
+  assert.equal(existsSync(join(f.root, '.agents/skills')), false);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
 });
