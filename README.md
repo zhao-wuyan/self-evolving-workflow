@@ -28,6 +28,7 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 | 命令 | 子命令 | 用途 |
 | --- | --- | --- |
 | `/evolve-init` | *（无参）* | 纯本地一键初始化（默认 `.evolve/skills/`，依次引导 `.gitignore`、本机软链接与含无 CLI 守卫的 `AGENTS.md`）。 |
+| | `update [宿主] [--force]` | 预览并确认后更新当前项目已安装的 Skills、Agents 与受管引导（仅限当前项目，自动跳过软链接，不触及用户目录）。 |
 | | `openviking [status]` | 接入 OpenViking 远端项目同步；加 `status` 查看同步与远端版本状态。 |
 | | `ignore [check\|apply]` | 检查或补齐仓库根 `.gitignore`（忽略 `.evolve/*` 运行产物，放行配置与 Skill / Agent）。 |
 | | `link [apply\|status\|remove] [宿主]` | 建立、查看或移除本机宿主软链接并写入 `.git/info/exclude`，不干扰未装工具的同事。 |
@@ -45,13 +46,13 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 
 ### 插件升级与项目 Skills 更新
 
-插件升级不会自动覆盖已提交到项目的 Skills，建议按以下 3 步操作：
+插件升级不会自动覆盖已提交到项目的 Skills，建议按以下步骤操作：
 
 1. 终端执行 `omp plugin upgrade self-evolving-workflow` 并重开 OMP。
-2. 在项目目录让 OMP 执行 `skill status --scope project`，查看 `skills_dir` 并核对是否存在本地修改或自进化内容。
-3. 确认后用对应宿主执行升级（例如 `.evolve/skills/` 用 `skill install --scope project --host evolve --upgrade --yes`，`.agents/skills/` 用 `--host agy`，`.omp/skills/` 用 `--host omp`），检查变更后提交到 Git。
+2. 在项目目录运行 `/evolve-init update`：自动检测当前项目已安装的目录（`.evolve/skills/`、`.agents/skills/`、`.omp/skills/` 等，跳过本机软链接），预览过期/缺失/退役清单及未提交改动提醒，确认后仅更新本项目工作区。
+3. 运行 `git diff` 核对变更后提交到 Git（也可按需传指定宿主或强制刷新，如 `/evolve-init update evolve`、`/evolve-init update --force`）。
 
-> `status` 仅对比当前随包版本（不联网）；`--upgrade` 会整体替换内容不同的 Skill 目录且不自动合并，本地修改或自进化内容请先提交保存。详情见 [安装与升级指南](docs/install.md#4-安装记录状态检查与升级清理)。
+> `/evolve-init update` 仅对比并同步当前随包版本（不联网、不修改用户级全局目录）；更新会整体替换内容不同的 Skill 目录且不自动合并，本地修改或自进化内容请先提交保存。详情见 [安装与升级指南](docs/install.md#4-安装记录状态检查与升级清理)。
 
 ## 快速开始
 

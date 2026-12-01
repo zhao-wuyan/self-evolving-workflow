@@ -4,6 +4,7 @@ import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
 import { formatSkillLinkSummary, linkHostChoices, parseLinkArgs, selectLinkHost } from './omp-link.js';
 import { handleOmpMigration } from './omp-migrate.js';
 import { handleOmpOpenViking } from './omp-openviking.js';
+import { handleOmpUpdate, updateCompletions } from './omp-update.js';
 import { gitText } from './openviking/git.js';
 import { inspectInitSkillRoots, type OpenVikingSkillTarget } from './openviking/lifecycle.js';
 import { manageEvolveIgnore } from './workflow-ignore.js';
@@ -12,9 +13,10 @@ import { manageSkillLinks } from './workflow-link.js';
 import { workflowHead } from './workflow-skills.js';
 
 const commandName = 'evolve-init';
-const usage = `/${commandName} [openviking [status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+const usage = `/${commandName} [update [宿主] [--force] | openviking [status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
 
 const topCompletions = [
+  { value: 'update', label: 'update [宿主] [--force]', description: '预览并更新当前项目已安装的 Skills、Agents 与受管引导' },
   { value: 'openviking', label: 'openviking [status]', description: '初始化或查看 OpenViking 项目资产同步' },
   { value: 'ignore', label: 'ignore [check|apply]', description: '检查或补齐仓库根 .gitignore 忽略规则' },
   { value: 'link', label: 'link [apply|status|remove] [宿主]', description: '建立、查看或移除本机宿主软链接与 .git/info/exclude' },
@@ -256,6 +258,9 @@ async function handleLinkSubcommand(rest: string, ctx: OmpCommandContext): Promi
 
 function completionsFor(prefix: string) {
   const trimmed = prefix.trimStart();
+  if (trimmed.startsWith('update ')) {
+    return updateCompletions.filter(item => item.value.startsWith(trimmed));
+  }
   if (trimmed.startsWith('openviking ')) {
     return openvikingCompletions.filter(item => item.value.startsWith(trimmed));
   }
@@ -271,7 +276,7 @@ function completionsFor(prefix: string) {
 
 export function registerOmpInit(api: OmpExtensionApi) {
   api.registerCommand(commandName, {
-    description: '项目初始化与接入总入口（本地初始化、openviking、ignore、link、migrate）',
+    description: '项目初始化、更新与接入总入口（本地初始化、update、openviking、ignore、link、migrate）',
     getArgumentCompletions: completionsFor,
     handler: async (args, ctx) => {
       if (ctx.agent && ctx.agent.kind !== 'main') return;
@@ -283,11 +288,16 @@ export function registerOmpInit(api: OmpExtensionApi) {
             `用法：${usage}`,
             '',
             '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
+            '  /evolve-init update [宿主] [--force]          预览并更新当前项目已安装的 Skills 与 Agents',
             '  /evolve-init openviking [init|status]        初始化或查看 OpenViking 项目资产同步',
             '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
             '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
             '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',
           ].join('\n'), 'info');
+          return;
+        }
+        if (input === 'update' || input.startsWith('update ')) {
+          await handleOmpUpdate(input.slice('update'.length), ctx);
           return;
         }
         if (input === 'openviking' || input.startsWith('openviking ')) {

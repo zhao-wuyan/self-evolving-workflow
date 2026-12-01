@@ -1,0 +1,200 @@
+import { existsSync, realpathSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { InputError } from './common.js';
+import type { OmpCommandContext } from './omp-contract.js';
+import { gitText } from './openviking/git.js';
+import {
+  installHosts, installStatus, pluginStatus, updateWorkflow,
+  type SkillInstallStatus,
+} from './workflow-install.js';
+
+const bundledSkillsSource = resolve(fileURLToPath(new URL('../skills', import.meta.url)));
+
+const usage = '/evolve-init update [evolve|agy|omp|claude|codex|all] [--force]';
+const allowedHosts = new Set<string>(['evolve', ...installHosts, 'all']);
+
+export const updateCompletions = [
+  { value: 'update evolve', label: 'evolve', description: '仅更新隔离目录 .evolve/skills/ 与 .evolve/agents/' },
+  { value: 'update agy', label: 'agy', description: '仅更新跨宿主目录 .agents/skills/ 与 .agents/agents/' },
+  { value: 'update omp', label: 'omp', description: '仅更新 OMP 专属目录 .omp/skills/ 与 .omp/agents/' },
+  { value: 'update --force', label: '--force', description: '强制覆盖当前项目已安装的 Skills 与 Agents' },
+] as const;
+
+export interface ParsedUpdateArgs {
+  help?: boolean;
+  host?: string;
+  force: boolean;
+}
+
+export function parseUpdateArgs(raw: string): ParsedUpdateArgs {
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
+  let host: string | undefined;
+  let force = false;
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (lower === 'help' || lower === '--help' || lower === '-h') return { help: true, force: false };
+    if (lower === '--force' || lower === '-f') {
+      force = true;
+      continue;
+    }
+    if (host) throw new InputError(usage);
+    const parts = lower.split(',').filter(Boolean);
+    if (!parts.length || parts.some(part => !allowedHosts.has(part))) {
+      throw new InputError(usage);
+    }
+    host = lower;
+  }
+  return { host, force };
+}
+
+function displayRel(root: string, path: string): string {
+  const rel = relative(root, path).replace(/\\/g, '/');
+  return rel ? `${rel.replace(/\/+$/, '')}/` : './';
+}
+
+function summarizeStatusBucket(items: SkillInstallStatus[], force: boolean) {
+  const upgrade = items.filter(item => item.status === 'outdated' || (force && item.on_disk && item.status === 'up_to_date')).map(item => item.name);
+  const install = items.filter(item => item.status === 'not_installed').map(item => item.name);
+  const prune = items.filter(item => item.status === 'retired').map(item => item.name);
+  return { upgrade, install, prune, hasChanges: upgrade.length > 0 || install.length > 0 || prune.length > 0 };
+}
+
+function detectDirtyPaths(root: string, dirs: string[]): string[] {
+  const relDirs = dirs
+    .map(dir => relative(root, dir).replace(/\\/g, '/'))
+    .filter(rel => rel && !rel.startsWith('..') && existsSync(resolve(root, rel)));
+  if (!relDirs.length) return [];
+  try {
+    const out = gitText(root, ['status', '--porcelain', '--', ...relDirs]);
+    if (!out) return [];
+    return out.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Promise<void> {
+  const parsed = parseUpdateArgs(rest);
+  if (parsed.help) {
+    ctx.ui.notify([
+      `用法：${usage}`,
+      '仅检查并更新当前项目已安装的 Skills、Agents、受管引导与项目插件（不触及用户级全局目录）。',
+      '更新前会先预览变更并请求确认；--force 强制重新覆盖内容一致的包。',
+    ].join('\n'), 'info');
+    return;
+  }
+
+  const root = realpathSync(ctx.cwd);
+  const status = installStatus(root, { scope: 'project', ...(parsed.host ? { host: parsed.host } : {}) });
+  const installedSkillTargets = status.targets.filter(target =>
+    resolve(target.skills_dir) !== bundledSkillsSource
+    && (target.manifest_recorded || target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
+  );
+  const plugins = pluginStatus(root, { scope: 'project' });
+  const hostFilter = parsed.host && parsed.host !== 'all' ? new Set(parsed.host.split(',')) : undefined;
+  const installedPluginTargets = plugins.targets.filter(target =>
+    (target.on_disk || target.manifest_recorded) && (!hostFilter || hostFilter.has(target.host)),
+  );
+
+  if (!installedSkillTargets.length && !installedPluginTargets.length) {
+    const hint = parsed.host
+      ? `当前项目未检测到宿主 "${parsed.host}" 的已安装目录；如需首次安装请运行 /evolve-init。`
+      : '当前项目尚未安装 Evolve Skills；请先运行 /evolve-init（或 /evolve-init openviking）进行初始化。';
+    ctx.ui.notify(hint, 'info');
+    return;
+  }
+
+  const previewLines: string[] = [
+    `项目：${root}`,
+    `随包版本：v${status.bundle_version}${parsed.force ? '（强制覆盖模式）' : ''}`,
+    '',
+  ];
+  let anyChanges = false;
+  const touchedDirs: string[] = [];
+
+  for (const target of installedSkillTargets) {
+    const skills = summarizeStatusBucket(target.skills, parsed.force);
+    const agents = summarizeStatusBucket(target.agents, parsed.force);
+    const instructionsOutdated = target.instructions_status === 'outdated';
+    if (!skills.hasChanges && !agents.hasChanges && !instructionsOutdated) continue;
+
+    anyChanges = true;
+    touchedDirs.push(target.skills_dir, target.agents_dir);
+    previewLines.push(`• ${displayRel(root, target.skills_dir)}${target.host ? `（宿主：${target.host}）` : ''}`);
+    if (skills.upgrade.length) previewLines.push(`  - 替换 Skills（${skills.upgrade.length}）：${skills.upgrade.join('、')}`);
+    if (skills.install.length) previewLines.push(`  - 补装 Skills（${skills.install.length}）：${skills.install.join('、')}`);
+    if (skills.prune.length) previewLines.push(`  - 清理退役旧包（${skills.prune.length}）：${skills.prune.join('、')}`);
+    if (agents.hasChanges) {
+      const parts: string[] = [];
+      if (agents.upgrade.length) parts.push(`更新 ${agents.upgrade.length}`);
+      if (agents.install.length) parts.push(`补装 ${agents.install.length}`);
+      if (agents.prune.length) parts.push(`清理 ${agents.prune.length}`);
+      previewLines.push(`  - Agents（${displayRel(root, target.agents_dir)}）：${parts.join('、')}`);
+    }
+    if (instructionsOutdated) {
+      previewLines.push(`  - 刷新受管引导区块：${relative(root, target.instructions).replace(/\\/g, '/')}`);
+    }
+  }
+
+  for (const plugin of installedPluginTargets) {
+    if (plugin.status !== 'outdated' && !parsed.force) continue;
+    anyChanges = true;
+    touchedDirs.push(plugin.plugin_dir);
+    previewLines.push(`• 插件 ${plugin.host}（${displayRel(root, plugin.plugin_dir)}）：${plugin.status === 'outdated' ? '需要更新' : '强制刷新'}`);
+  }
+
+  if (!anyChanges) {
+    const dirs = [
+      ...installedSkillTargets.map(item => displayRel(root, item.skills_dir)),
+      ...installedPluginTargets.map(item => `${item.host} 插件`),
+    ];
+    ctx.ui.notify(`当前项目已是随包最新版本（v${status.bundle_version}），无需更新：${dirs.join('、')}。`, 'info');
+    return;
+  }
+
+  const dirty = detectDirtyPaths(root, touchedDirs);
+  previewLines.push('');
+  if (dirty.length) {
+    previewLines.push(`⚠ 检测到待更新目录存在 ${dirty.length} 项未提交改动；更新会整目录替换内容不同的 Skill 且不自动合并，请确认已保存或提交。`);
+  } else {
+    previewLines.push('说明：更新会整目录替换内容不同的 Skill 且不自动合并；仅写入本地工作区，不自动提交 Git。');
+  }
+
+  const confirmed = await ctx.ui.confirm('确认更新当前项目的 Evolve Skills 与 Agents？', previewLines.join('\n'));
+  if (!confirmed) {
+    ctx.ui.notify('已取消，未修改项目 Skills。', 'info');
+    return;
+  }
+
+  const result = updateWorkflow(root, {
+    scope: 'project',
+    ...(parsed.host ? { host: parsed.host } : {}),
+    ...(parsed.force ? { force: true } : {}),
+  });
+
+  const summary: string[] = [
+    `项目 Skills 更新完成（随包版本 v${result.bundle_version}）`,
+    '',
+  ];
+  for (const target of result.skills.targets) {
+    const parts: string[] = [];
+    if (target.upgraded.length) parts.push(`更新 ${target.upgraded.length}`);
+    if (target.installed.length) parts.push(`补装 ${target.installed.length}`);
+    if (target.pruned.length) parts.push(`清理 ${target.pruned.length}`);
+    if (target.kept.length) parts.push(`保留 ${target.kept.length}`);
+    summary.push(`• ${displayRel(root, target.skills_dir)}：Skills ${parts.join('、') || '无变更'}`);
+    const agentParts: string[] = [];
+    if (target.agents.upgraded.length) agentParts.push(`更新 ${target.agents.upgraded.length}`);
+    if (target.agents.installed.length) agentParts.push(`补装 ${target.agents.installed.length}`);
+    if (target.agents.pruned.length) agentParts.push(`清理 ${target.agents.pruned.length}`);
+    if (agentParts.length) {
+      summary.push(`  Agents（${displayRel(root, target.agents_dir)}）：${agentParts.join('、')}`);
+    }
+  }
+  for (const plugin of result.plugins.targets) {
+    summary.push(`• 插件 ${plugin.host}（${displayRel(root, plugin.plugin_dir)}）：${plugin.action_status}`);
+  }
+  summary.push('', '下一步：运行 git diff 检查变更后再提交到 Git。');
+  ctx.ui.notify(summary.join('\n'), 'info');
+}

@@ -924,3 +924,79 @@ test('OMP /evolve-init initializes a project purely locally without OpenViking c
   assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
   assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
 });
+
+test('OMP /evolve-init update previews project changes, warns on dirty trees, confirms before updating, and never touches user scope', async t => {
+  const f = fixture('evolve-omp-init-update-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  f.git('rm', '-rfq', 'skills');
+  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+  f.git('commit', '-qm', '清空根目录 skills');
+
+  const h = harness(f.root);
+  const { handler: initHandler, getArgumentCompletions: complete } = h.commands['evolve-init'];
+  assert.ok(complete('').some(item => item.value === 'update'));
+  assert.ok(complete('update ').some(item => item.value === 'update evolve'));
+  assert.ok(complete('update ').some(item => item.value === 'update --force'));
+
+  let output = '';
+  let confirmCalls = [];
+  let confirmAnswer = false;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { assert.equal(level, 'info', message); output = message; },
+    async select(title, options) {
+      if (title.includes('安装目录')) return options[0];
+      if (title.includes('软链接')) return options.find(item => item.includes('.agents/'));
+      return options[0];
+    },
+    async confirm(title, body) {
+      confirmCalls.push({ title, body });
+      return confirmAnswer;
+    },
+  } });
+
+  // 1. 未安装项目时仅提示先初始化，不弹确认也不静默安装。
+  await initHandler('update', ctx);
+  assert.equal(confirmCalls.length, 0);
+  assert.match(output, /尚未安装 Evolve Skills/);
+  assert.equal(existsSync(join(f.root, '.evolve/skills')), false);
+
+  // 2. 初始化到 .evolve/skills 并软链接到 .agents/skills。
+  confirmAnswer = true;
+  await initHandler('', ctx);
+  f.git('add', '.gitignore', '.evolve/skills', '.evolve/agents', 'AGENTS.md');
+  f.git('commit', '-qm', '提交本地初始化');
+  confirmCalls = [];
+
+  // 3. 已是最新时直接提示无需更新，不弹确认框。
+  await initHandler('update', ctx);
+  assert.equal(confirmCalls.length, 0);
+  assert.match(output, /已是随包最新版本/);
+
+  // 4. 修改 Skill 且添加退役包后：先预览+未提交提醒，取消则不修改文件。
+  const skillFile = join(f.root, '.evolve/skills/ew-knowledge/SKILL.md');
+  const originalSkill = readFileSync(skillFile, 'utf8');
+  writeFileSync(skillFile, originalSkill + '\n<!-- local edit -->\n', 'utf8');
+  f.write('.evolve/skills/team-swarm/SKILL.md', '---\nname: team-swarm\n---\n');
+
+  confirmAnswer = false;
+  await initHandler('update', ctx);
+  assert.equal(confirmCalls.length, 1);
+  assert.match(confirmCalls[0].body, /\.evolve\/skills\//);
+  assert.match(confirmCalls[0].body, /ew-knowledge/);
+  assert.match(confirmCalls[0].body, /team-swarm/);
+  assert.match(confirmCalls[0].body, /未提交改动/);
+  assert.match(output, /已取消/);
+  assert.match(readFileSync(skillFile, 'utf8'), /local edit/);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/team-swarm')), true);
+
+  // 5. 确认后仅更新 .evolve/skills（跳过 .agents/skills 软链接）并清理退役包。
+  confirmAnswer = true;
+  await initHandler('update', ctx);
+  assert.equal(confirmCalls.length, 2);
+  assert.match(output, /项目 Skills 更新完成/);
+  assert.match(output, /\.evolve\/skills\//);
+  assert.equal(readFileSync(skillFile, 'utf8'), originalSkill);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/team-swarm')), false);
+  assert.equal(existsSync(join(f.root, '.agents/skills/ew-knowledge/SKILL.md')), true);
+  assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
+});
