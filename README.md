@@ -26,10 +26,15 @@
 npm install -g "https://github.com/zhao-wuyan/self-evolving-workflow/releases/download/cli-latest/self-evolving-workflow-cli.tgz"
 # mise use -g node@24 "npm:https://github.com/zhao-wuyan/self-evolving-workflow/releases/download/cli-latest/self-evolving-workflow-cli.tgz"
 
-# 2. 在项目根目录安装 Skill（推荐 --host agy 安装到跨宿主通用的 .agents/skills/）
-evolve skill install --scope project --host agy --yes
+# 2. 在项目根目录安装 Skill（推荐 --host evolve 安装到隔离目录 .evolve/skills/ 与 .evolve/agents/，不干扰未装 Evolve 的同事）
+evolve skill install --scope project --host evolve --yes
+# 补齐仓库根 .gitignore（保留 .evolve/skills/、.evolve/agents/ 与 OpenViking 配置，忽略运行产物）
+evolve ignore
+# 按需在本机建立宿主软链接并自动写入 .git/info/exclude（仅本机生效，不提交到 Git）
+evolve skill link --host agy
 
-# 或导出/安装为各宿主原生插件包（Claude Code / Codex / Antigravity）
+# 或直接安装到跨宿主共享目录 .agents/skills/，或导出各宿主原生插件包
+evolve skill install --scope project --host agy --yes
 evolve skill install --plugin --scope project --host all --yes
 
 # 3. 写入并验证一条工作记忆
@@ -63,7 +68,7 @@ codex plugin add self-evolving-workflow@self-evolving-workflow
 agy plugin install <path-to-exported-plugin-or-repo>
 ```
 
-> 若先通过宿主安装插件，请按 [安装指南](docs/install.md#1-安装-cli) 安装本 fork 的全局 CLI（各宿主原生 `plugin install` 不会自动安装全局 CLI）。若项目同时启用 OpenViking 同步，建议使用唯一一套项目 Skill 目录（推荐 `.agents/skills/`），避免与 `--plugin --scope project --host all` 混用生成多份重复副本。详细路径对照与升级用法见 [安装与升级指南](docs/install.md#3-作为原生插件安装claude-code--codex--antigravity)。
+> 若先通过宿主安装插件，请按 [安装指南](docs/install.md#1-安装-cli) 安装本 fork 的全局 CLI（各宿主原生 `plugin install` 不会自动安装全局 CLI）。若项目同时启用 OpenViking 同步，建议使用唯一一套项目 Skill 目录（推荐隔离目录 `.evolve/skills/` 搭配本机 `evolve skill link`，或 `.agents/skills/`），避免与 `--plugin --scope project --host all` 混用生成多份重复副本。项目 `AGENTS.md` 受管规则已内置无 CLI 激活守卫：未安装 `evolve` CLI 或插件的同事会自动静默跳过。详细路径对照与升级用法见 [安装与升级指南](docs/install.md#3-作为原生插件安装claude-code--codex--antigravity)。
 
 ## 工作流 Skills
 
@@ -109,9 +114,12 @@ evolve skill workflows show ew-impeccable
 ### 项目资产同步
 
 ```sh
-# 首次初始化：复用已有唯一工作流 Skill 目录，全新仓库默认落到 .agents/skills/
-# 可选 --host agy|omp|codex|claude|generic 指定目录，--instructions 同步补齐项目根 AGENTS.md
+# 首次初始化：复用已有唯一工作流 Skill 目录，全新仓库默认落到隔离目录 .evolve/skills/（并本地提交 .evolve/agents/，不上传远端）
+# 可选 --host evolve|agy|omp|codex|claude|generic 指定目录，--instructions 同步补齐项目根 AGENTS.md（含无 CLI 激活守卫）
 evolve openviking init
+
+# 若采用 .evolve/skills/ 隔离目录，可在本机一键软链接到常用宿主并写入 .git/info/exclude
+evolve skill link --host agy          # 支持 agy|claude|codex|omp|all；查看 status，清理 remove
 ```
 
 - 首次初始化会创建空策略 `.evolve/evolution.json`（只同步 Skills / 已批 Wiki / 共享记忆，不自动演进 Skill）；详见 [项目资产接入说明](docs/openviking-integration-plan.md#可拔插后端与故障策略)。
