@@ -79,6 +79,7 @@ evolve --help
 
 | 范围与宿主 | 命令 | Skill 安装位置 | 引导文件 |
 | --- | --- | --- | --- |
+| 当前项目（Evolve 隔离布局，推荐团队仓库） | `evolve skill install --scope project --host evolve --yes` | `.evolve/skills/`（及 `.evolve/agents/`） | `AGENTS.md` |
 | 当前项目（Codex CLI） | `evolve skill install --scope project --host codex --yes` | `.codex/skills/` | `AGENTS.md` |
 | 当前项目（Claude Code） | `evolve skill install --scope project --host claude --yes` | `.claude/skills/` | `CLAUDE.md` |
 | 当前项目（Antigravity） | `evolve skill install --scope project --host agy --yes` | `.agents/skills/` | `AGENTS.md` |
@@ -100,8 +101,17 @@ evolve --help
   evolve skill install [包名...] [--host codex|claude|agy|omp|all]
   ```
 
-- **项目级提交到 Git**：按项目安装后，请将已安装的 Skill 目录（推荐跨宿主共享的 `.agents/skills/`；或 `.codex/skills/`、`.claude/skills/`、`.omp/skills/`、`skills/`）与 `AGENTS.md` / `CLAUDE.md` 提交到 Git，以便 Evolve 将 Run 绑定到固定 Git 提交版本。使用 OpenViking 同步时，每个仓库只应保留唯一一套工作流 Skill 目录（`evolve openviking init` 默认复用已有单套目录，全新仓库默认安装到 `.agents/skills/`，可传 `--host` 覆盖或 `--instructions` 补齐 `AGENTS.md`），避免与 `--plugin --scope project --host all` 混用产生多份副本。若在 OMP 中未安装 OMP 插件、仅使用全局 `evolve` CLI，可执行一次 `evolve skill install --scope user --host omp --yes`（写入 `~/.omp/agent/agents/` 全局生效）或使用 `--host omp`（写入项目 `.omp/agents/`）兜底子 Agent 定义。
-- **忽略本地运行时产物**：索引、数据库与过程文件统一保存在项目根目录的 `.evolve/` 下，可直接运行 `evolve ignore`（或先用 `evolve ignore check` 预览）自动在仓库根 `.gitignore` 补齐 `/.evolve/*`（放行 `.evolve/openviking.json` 与 `.evolve/evolution.json`）、`/.agent-memory/` 与 `/.codegraph/` 规则。
+- **团队隔离布局与本机软链接（`evolve skill link`）**：当团队其他成员未安装 Evolve 时，推荐用 `--host evolve` 将资产安装到 `.evolve/skills/` 与 `.evolve/agents/`（主流 AI 宿主不会自动扫描），且 `AGENTS.md` 受管规则已内置无 CLI 激活守卫（未安装 CLI/插件时静默跳过）。本地需要让宿主直接识别 Skill 与 Agent 时，执行：
+
+  ```sh
+  evolve skill link --host agy          # 建立 .agents/skills 与 .agents/agents 软链接并写入 .git/info/exclude
+  evolve skill link status              # 查看当前仓库软链接与 exclude 状态
+  evolve skill link remove --host agy   # 移除受管软链接并清理 .git/info/exclude（不删 .evolve/ 源文件）
+  ```
+
+  Windows 下自动使用目录联接（Junction，无需管理员权限）；Codex 因 Agent 需 `.toml` 格式会自动跳过 `.evolve/agents` 软链接并提示改用 `--scope user --host codex`。
+- **项目级提交到 Git**：按项目安装后，请将已安装的 Skill 目录（推荐隔离目录 `.evolve/skills/`，或 `.agents/skills/`、`.codex/skills/`、`.claude/skills/`、`.omp/skills/`、`skills/`）与 `AGENTS.md` / `CLAUDE.md` 提交到 Git，以便 Evolve 将 Run 绑定到固定 Git 提交版本。使用 OpenViking 同步时，每个仓库只应保留唯一一套工作流 Skill 目录（`evolve openviking init` 默认复用已有单套目录，全新仓库默认安装到 `.evolve/skills/` 并本地提交 `.evolve/agents/`，不上传 Agents 到远端；可传 `--host` 覆盖或 `--instructions` 补齐 `AGENTS.md`），避免与 `--plugin --scope project --host all` 混用产生多份副本。若在 OMP 中未安装 OMP 插件、仅使用全局 `evolve` CLI，可执行一次 `evolve skill install --scope user --host omp --yes`（写入 `~/.omp/agent/agents/` 全局生效）或使用 `--host omp`（写入项目 `.omp/agents/`）兜底子 Agent 定义。
+- **忽略本地运行时产物**：索引、数据库与过程文件统一保存在项目根目录的 `.evolve/` 下，可直接运行 `evolve ignore`（或先用 `evolve ignore check` 预览）自动在仓库根 `.gitignore` 补齐 `/.evolve/*`（放行 `.evolve/openviking.json`、`.evolve/evolution.json`、`.evolve/skills/` 与 `.evolve/agents/`）、`/.agent-memory/` 与 `/.codegraph/` 规则。
 
 ---
 
