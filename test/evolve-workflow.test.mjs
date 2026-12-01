@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from '../dist/common.js';
 import { test } from 'node:test';
@@ -924,6 +924,49 @@ test('evolve isolated layout (.evolve/skills + .evolve/agents), AGENTS.md CLI gu
     assert.equal(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')), true);
     assert.deepEqual(removed.excluded, []);
     assert.doesNotMatch(readFileSync(removed.exclude_path, 'utf8'), /evolve:local-links:start/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('skill status ignores CRLF/LF line-ending differences in installed Skills and Agents while still detecting real edits', () => {
+  const f = fixture('evolve-crlf-status-');
+  try {
+    f.git('rm', '-rfq', 'skills');
+    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+    f.git('commit', '-qm', 'Remove root skills for CRLF status test');
+    f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--yes');
+
+    const convertTreeToCrlf = dir => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) convertTreeToCrlf(full);
+        else if (entry.isFile() && /\.(?:md|txt|json|ya?ml|mjs|js|py|sh)$/i.test(entry.name)) {
+          const text = readFileSync(full, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
+          writeFileSync(full, text, 'utf8');
+        }
+      }
+    };
+    convertTreeToCrlf(join(f.root, '.evolve', 'skills', 'ew-odyssey'));
+    const agentPath = join(f.root, '.evolve', 'agents', 'workflow-executor.md');
+    writeFileSync(agentPath, readFileSync(agentPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf8');
+
+    const crlfStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
+    assert.equal(crlfStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'up_to_date');
+    assert.equal(crlfStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'up_to_date');
+
+    // --upgrade 也不因纯 CRLF 差异误覆盖。
+    const upgraded = f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--upgrade', '--yes');
+    assert.ok(upgraded.kept.includes('ew-odyssey'));
+    assert.equal(upgraded.upgraded.includes('ew-odyssey'), false);
+
+    // 真实文本改动仍立刻检出 outdated。
+    const odysseyEntry = join(f.root, '.evolve', 'skills', 'ew-odyssey', 'SKILL.md');
+    writeFileSync(odysseyEntry, readFileSync(odysseyEntry, 'utf8') + '\r\n<!-- real edit -->\r\n', 'utf8');
+    writeFileSync(agentPath, readFileSync(agentPath, 'utf8') + '\r\n<!-- agent edit -->\r\n', 'utf8');
+    const editedStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
+    assert.equal(editedStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'outdated');
+    assert.equal(editedStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'outdated');
   } finally {
     f.cleanup();
   }
