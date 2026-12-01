@@ -9,6 +9,8 @@
 /.codegraph*/
 /.workflow/
 /.agents/hooks.json
+/.agents/skills/
+/.agents/agents/
 /.claude/settings.local.json
 /.codex/hooks.json
 /.maestroignore
