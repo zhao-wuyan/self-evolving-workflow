@@ -23,6 +23,7 @@ import {
   pluginStatus, syncProjectSkills, workflowDocument, workflowDocuments,
 } from './workflow-install.js';
 import { ignoreHelp, manageEvolveIgnore } from './workflow-ignore.js';
+import { linkHelp, manageSkillLinks } from './workflow-link.js';
 import { runOpenVikingCli, openVikingHelp } from './openviking/cli.js';
 import { readProject } from './openviking/config.js';
 import { isUnavailable, OpenVikingClient } from './openviking/client.js';
@@ -62,8 +63,9 @@ const usage = [
   'evolve run artifact-read <run> <alias> --session <id> [--scope <Wiki scope JSON>]',
   'evolve run decide <decision-id> --verdict proceed|fix|escalate --summary <text> [--confidence <0-100>] [--target-step <step-id>] [--evidence <ref>] --session <id> [--actor <id>]',
   'evolve run task controller|add|update|delete|list --session <id> --run <id>',
-  'evolve skill install|upgrade|sync [<package>...] [--plugin] [--scope project|user] [--host codex|claude|agy|omp|all] [--path <dir>] [--yes]',
-  'evolve skill status [--plugin] [--scope project|user] [--host codex|claude|agy|omp|all]',
+  'evolve skill install|upgrade|sync [<package>...] [--plugin] [--scope project|user] [--host evolve|codex|claude|agy|omp|all] [--path <dir>] [--yes]',
+  'evolve skill status [--plugin] [--scope project|user] [--host evolve|codex|claude|agy|omp|all]',
+  'evolve skill link [apply|status|remove] --host <codex|claude|agy|omp|all> [--root <project>]',
   'evolve skill validate|workflows [show <id>]',
   'evolve history collect|list|search|show [options]',
   'evolve agent exec <prompt> --to codex|agy|claude|omp --mode analysis|write [--worktree <name> | --isolate] [--agent-session <id>] [--stream] [--timeout <ms>]',
@@ -387,6 +389,10 @@ async function runWorkflowCli(argv: string[]) {
     process.stdout.write(ignoreHelp + '\n');
     return;
   }
+  if (group === 'skill' && (action === 'link' || action === 'unlink') && (values.help || args[0] === 'help')) {
+    process.stdout.write(linkHelp + '\n');
+    return;
+  }
   if (!group || values.help) {
     process.stdout.write(usage + '\n\n' + openVikingHelp + '\n\n' + knowledgeHelp('evolve'));
     return;
@@ -464,6 +470,12 @@ async function runWorkflowCli(argv: string[]) {
       return print(values.plugin
         ? pluginStatus(root, { scope: installScope(), host: values.host })
         : installStatus(root, { scope: installScope(), host: values.host }));
+    }
+    if (action === 'link' || action === 'unlink') {
+      if (args.length > 1) throw new InputError(linkHelp);
+      const rawSub = action === 'unlink' ? 'remove' : (args[0] ?? 'apply');
+      const mode = rawSub === 'unlink' ? 'remove' : select(rawSub, ['apply', 'status', 'remove'] as const, 'link action');
+      return print(manageSkillLinks(root, mode, { host: values.host }));
     }
     if (action === 'validate') {
       if (values.all) {

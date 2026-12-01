@@ -414,7 +414,7 @@ test('frozen Memory rejects writes before calling a model and retains identical 
   assert.equal(frozenKnowledgeHash(snapshot.path), snapshot.hash);
 });
 
-test('init commits only the profile and missing bundled Skills into .agents/skills by default, and remains explicitly opt-in', async t => {
+test('init commits profile, bundled Skills, and local .evolve/agents into .evolve by default without uploading Agents', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { profile: false });
   f.write('user-note.txt', 'Unrelated user work');
@@ -422,17 +422,20 @@ test('init commits only the profile and missing bundled Skills into .agents/skil
   assert.equal(initialized.project.project_id, f.project.project_id);
   assert.equal(initialized.project.enabled, true);
   assert.equal(initialized.project.failure_policy, 'local');
-  assert.equal(initialized.skills_root, '.agents/skills');
+  assert.equal(initialized.skills_root, '.evolve/skills');
+  assert.equal(initialized.agents_root, '.evolve/agents');
   assert.throws(() => f.git('show', 'HEAD:user-note.txt'));
   assert.equal(readFileSync(join(f.root, 'user-note.txt'), 'utf8'), 'Unrelated user work');
-  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), true);
+  assert.equal(existsSync(join(f.root, '.evolve/agents/workflow-executor.md')), true);
+  assert.equal(existsSync(join(f.root, '.agents/skills')), false);
   assert.equal(existsSync(join(f.root, '.omp/agent/agents')), false);
   assert.equal(existsSync(join(f.root, 'AGENTS.md')), false);
   const manifest = await loadRelease(f.client, f.project, initialized.head.release_id);
   assert.equal(manifest.verification.kind, 'bootstrap');
   assert.deepEqual(manifest.verification.replay_ids, []);
-  assert.ok(manifest.files.some(file => file.path === '.agents/skills/workflow-evolve/scripts/evolve-loop.mjs'));
-  assert.equal(f.git('ls-tree', '-r', '--name-only', 'HEAD', '--', '.agents/agents'), '');
+  assert.ok(manifest.files.some(file => file.path === '.evolve/skills/workflow-evolve/scripts/evolve-loop.mjs'));
+  assert.equal(manifest.files.some(file => file.path.startsWith('.evolve/agents/')), false);
+  assert.match(f.git('ls-tree', '-r', '--name-only', 'HEAD', '--', '.evolve/agents'), /\.evolve\/agents\/workflow-executor\.md/);
   assert.equal(f.evolve('openviking', 'init', '--policy', 'evolution.json').head.release_id, initialized.head.release_id);
   assert.equal(f.evolve('openviking', 'config', '--enabled', 'false').backend, 'local');
 });
@@ -471,36 +474,38 @@ test('init reuses a single existing managed Skill root, rejects multiple roots, 
 
 test('init recovers installer-owned untracked Skills while preserving local edits and the index', async t => {
   const server = await protocol(t);
-  for (const [installHost, initTarget] of [['agy', 'agy'], ['omp', 'omp'], [undefined, 'generic']]) {
+  for (const [installHost, initTarget] of [['evolve', 'evolve'], ['agy', 'agy'], ['omp', 'omp'], [undefined, 'generic']]) {
     const f = projectFixture(t, server, { profile: false });
     const installed = installSkills(f.root, ['ew-knowledge'], installHost);
     // 覆盖包已落盘、安装清单尚未写入就中断的情况。
     if (installHost === 'omp') rmSync(installed.manifest_path);
-    const path = installHost === 'omp' ? '.omp/skills/ew-knowledge/SKILL.md'
-      : installHost === 'agy' ? '.agents/skills/ew-knowledge/SKILL.md' : 'skills/ew-knowledge/SKILL.md';
+    const path = installHost === 'evolve' ? '.evolve/skills/ew-knowledge/SKILL.md'
+      : installHost === 'omp' ? '.omp/skills/ew-knowledge/SKILL.md'
+        : installHost === 'agy' ? '.agents/skills/ew-knowledge/SKILL.md' : 'skills/ew-knowledge/SKILL.md';
+    const agentsHost = installHost === 'evolve' ? undefined : installHost;
     const body = readFileSync(join(f.root, path), 'utf8');
     const before = f.git('rev-parse', 'HEAD');
     f.write(path, body + '\nUser modification.\n');
-    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, installHost, initTarget), /MANAGED_DIRTY/);
+    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, agentsHost, initTarget), /MANAGED_DIRTY/);
     assert.equal(readFileSync(join(f.root, path), 'utf8'), body + '\nUser modification.\n');
     assert.equal(f.git('rev-parse', 'HEAD'), before);
     f.write(path, body);
     f.write('skills/unknown/SKILL.md', 'User-owned untracked Skill.\n');
-    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, installHost, initTarget), /MANAGED_DIRTY/);
+    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, agentsHost, initTarget), /MANAGED_DIRTY/);
     assert.equal(readFileSync(join(f.root, 'skills/unknown/SKILL.md'), 'utf8'), 'User-owned untracked Skill.\n');
     rmSync(join(f.root, 'skills/unknown'), { recursive: true });
     f.write('user-note.txt', 'Unrelated staged work'); f.git('add', 'user-note.txt');
-    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, installHost, initTarget), /STAGED_CHANGES/);
+    await assert.rejects(initializeProject(f.root, undefined, f.project.project_id, agentsHost, initTarget), /STAGED_CHANGES/);
     assert.equal(f.git('show', ':user-note.txt'), 'Unrelated staged work');
     f.git('restore', '--staged', 'user-note.txt');
-    const initialized = await initializeProject(f.root, undefined, f.project.project_id, installHost, initTarget);
+    const initialized = await initializeProject(f.root, undefined, f.project.project_id, agentsHost, initTarget);
     assert.equal(f.git('show', 'HEAD:' + path), body.trimEnd());
     assert.equal(readFileSync(join(f.root, path), 'utf8'), body);
     assert.equal(f.git('status', '--porcelain', '--', installed.skills_dir), '');
     assert.equal(readFileSync(join(f.root, 'user-note.txt'), 'utf8'), 'Unrelated staged work');
     const manifest = await loadRelease(f.client, f.project, initialized.head.release_id);
     assert.ok(manifest.files.some(file => file.path === path));
-    assert.equal((await initializeProject(f.root, undefined, f.project.project_id, installHost, initTarget)).head.release_id, initialized.head.release_id);
+    assert.equal((await initializeProject(f.root, undefined, f.project.project_id, agentsHost, initTarget)).head.release_id, initialized.head.release_id);
   }
 });
 

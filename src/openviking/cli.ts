@@ -13,7 +13,7 @@ import { manageEvolutionPolicy } from './policy.js';
 import { previewWikiPublication, publishWikiPublication } from './wiki-publication.js';
 
 export const openVikingHelp = [
-  'evolve openviking init [--policy <file>] [--project-id <UUID>] [--host agy|omp|codex|claude|generic] [--instructions] [--root <project>]',
+  'evolve openviking init [--policy <file>] [--project-id <UUID>] [--host evolve|agy|omp|codex|claude|generic] [--instructions] [--root <project>]',
   'evolve openviking policy [--entry <skill> --runner <script> --scenarios <file> [--apply <preview-id>]]',
   'evolve openviking config [--enabled true|false] [--failure-policy local|fail] [--root <project>]',
   'evolve openviking status [--root <project>]',
@@ -24,7 +24,7 @@ export const openVikingHelp = [
   'evolve openviking knowledge publish --approval <preview-sha256> [--root <project>]',
   'No project profile: local backend. init enables OpenViking; failure-policy defaults to local.',
   'init defaults to .evolve/evolution.json and creates an empty policy when absent. Empty targets sync assets without evolving Skills.',
-  'init reuses a single existing managed Skill root or defaults to .agents/skills (override with --host; pass --instructions to update AGENTS.md).',
+  'init reuses a single existing managed Skill root or defaults to .evolve/skills (and commits .evolve/agents locally; override with --host; pass --instructions to update AGENTS.md).',
   'policy previews by default; --apply creates a local Git commit and never publishes.',
   'sync prepares/pulls Session assets; finish publishes completed Session assets. Use knowledge for Wiki approved after closeout or without a Session.',
   'knowledge preview reads remote state without uploading; publish requires authorization for the exact preview and preserves remote Skills/Memory.',
@@ -34,10 +34,10 @@ export const openVikingHelp = [
 function parseOpenVikingSkillTarget(value: string | undefined): OpenVikingSkillTarget | undefined {
   if (value === undefined) return undefined;
   const normalized = value.trim().toLowerCase();
-  if (normalized === 'generic' || installHosts.includes(normalized as InstallHost)) {
+  if (normalized === 'evolve' || normalized === 'generic' || installHosts.includes(normalized as InstallHost)) {
     return normalized as OpenVikingSkillTarget;
   }
-  throw new InputError(`Choose ${installHosts.join(', ')} or generic for --host`);
+  throw new InputError(`Choose evolve, ${installHosts.join(', ')} or generic for --host`);
 }
 
 export async function runOpenVikingCli(argv: string[]): Promise<void> {
@@ -64,7 +64,7 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
     const skillTarget = parseOpenVikingSkillTarget(values.host);
     const result = await initializeProject(root, values.policy, values['project-id'], undefined, skillTarget);
     const instructions = values.instructions
-      ? provisionProjectInstructions(root, 'skills_root' in result ? result.skills_root : skillTarget ?? 'agy')
+      ? provisionProjectInstructions(root, 'skills_root' in result ? result.skills_root : skillTarget ?? 'evolve')
       : undefined;
     return print(instructions ? { ...result, instructions } : result);
   }

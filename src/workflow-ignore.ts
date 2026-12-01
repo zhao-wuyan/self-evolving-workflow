@@ -5,13 +5,28 @@ import { InputError } from './common.js';
 import { gitText } from './openviking/git.js';
 
 const directories = ['.evolve/', '.agent-memory/', '.codegraph/'];
-const projectConfiguration = ['.evolve/openviking.json', '.evolve/evolution.json'];
+const projectConfiguration = [
+  '.evolve/openviking.json',
+  '.evolve/evolution.json',
+  '.evolve/skills/',
+  '.evolve/agents/',
+];
+const projectConfigurationSamples = [
+  '.evolve/openviking.json',
+  '.evolve/evolution.json',
+  '.evolve/skills/ew-orchestrate/SKILL.md',
+  '.evolve/agents/workflow-executor.md',
+];
 const evolveRuntimeExamples = [
   '.evolve/workflow.db',
   '.evolve/install-manifest.json',
   '.evolve/runs/example/report.md',
   '.evolve/ovcli.conf',
 ];
+
+function isAllowedProjectEntry(file: string): boolean {
+  return projectConfiguration.some(entry => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
+}
 
 export type IgnoreAction = 'check' | 'apply';
 
@@ -41,12 +56,12 @@ export function manageEvolveIgnore(cwd: string, action: IgnoreAction = 'apply'):
   const current = stat ? readFileSync(path, 'utf8') : '';
   const matcher = ignore({ ignorecase: false }).add(current);
   const missing = directories.slice(1).filter(dir => !matcher.ignores(dir)).map(dir => `/${dir}`);
-  if (!matcher.test('.evolve/').unignored || projectConfiguration.some(file => !matcher.test(file).unignored) ||
+  if (!matcher.test('.evolve/').unignored || projectConfigurationSamples.some(file => matcher.ignores(file)) ||
       evolveRuntimeExamples.some(file => !matcher.ignores(file))) {
     missing.unshift('!/.evolve/', '/.evolve/*', ...projectConfiguration.map(file => `!/${file}`));
   }
   const indexed = gitText(root, ['ls-files', '-z', '--', ...directories]).split('\0');
-  const tracked = directories.filter(dir => indexed.some(file => file.startsWith(dir) && !projectConfiguration.includes(file)));
+  const tracked = directories.filter(dir => indexed.some(file => file.startsWith(dir) && !isAllowedProjectEntry(file)));
   const applied = missing.length && action === 'apply' ? [...missing] : [];
   if (applied.length) {
     const eol = current.match(/\r?\n/)?.[0] ?? '\n';

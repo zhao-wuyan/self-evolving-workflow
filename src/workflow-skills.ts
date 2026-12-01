@@ -135,9 +135,10 @@ export function readWorkflowLink(root: string, skill: WorkflowSkill, from: strin
   return readWorkflowMarkdown(root, skill, linkPath(from, destination));
 }
 
-// 通用根目录与跨宿主标准 .agents/skills 优先，兼容 .omp/skills、各宿主及原生插件 Skill 目录。
+// 通用根目录、Evolve 隔离目录与跨宿主标准 .agents/skills 优先，兼容 .omp/skills、各宿主及原生插件 Skill 目录。
 export const projectSkillRoots = [
   'skills',
+  '.evolve/skills',
   '.agents/skills',
   '.omp/skills',
   '.codex/skills',
