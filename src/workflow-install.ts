@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
@@ -9,6 +8,10 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { EVOLVE_DIR, InputError, evolveDir } from './common.js';
+import {
+  contentSha256, directorySha256, hasManagedLinksInHost, isManagedLinkContainer, isManagedLinkEntry,
+  refreshManagedSkillLinksAfterUpdate,
+} from './workflow-link.js';
 import { workflowName } from './workflow-names.js';
 
 const bundle = fileURLToPath(new URL('../', import.meta.url));
@@ -53,8 +56,6 @@ const hosts = {
 const workflowTitle = 'Self-Evolving Workflow';
 const INSTALL_MANIFEST_VERSION = 'evolve-install-manifest/1.0';
 const retiredShippedSkills = new Set(['team-swarm']);
-// Keep in sync with skills/.npmignore (non-shipped test/example packages).
-const nonShippedSkills = new Set(['release-gate']);
 const instructionStartMarker = '<!-- evolve:instructions:start -->';
 const instructionEndMarker = '<!-- evolve:instructions:end -->';
 
@@ -188,47 +189,6 @@ export function bundlePackageVersion(): string {
     cachedPackageVersion = '0.0.0';
   }
   return cachedPackageVersion;
-}
-
-const textHashExtensions = new Set([
-  '.md', '.txt', '.json', '.yml', '.yaml', '.toml', '.mjs', '.cjs', '.js', '.ts',
-  '.py', '.sh', '.cmd', '.bat', '.ps1', '.css', '.html', '.svg', '.xml', '.ini', '.conf',
-]);
-
-function normalizeTextBytesForHash(bytes: Buffer, filePath?: string): Buffer {
-  // 含 NUL 字节或非文本扩展名的文件按原始字节计算，避免误伤二进制内容。
-  if (bytes.includes(0)) return bytes;
-  const ext = filePath ? extname(filePath).toLowerCase() : '.md';
-  if (filePath && ext && !textHashExtensions.has(ext)) return bytes;
-  if (!bytes.includes(0x0d)) return bytes;
-  const out = Buffer.allocUnsafe(bytes.length);
-  let len = 0;
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === 0x0d && i + 1 < bytes.length && bytes[i + 1] === 0x0a) continue;
-    out[len++] = bytes[i];
-  }
-  return len === bytes.length ? bytes : out.subarray(0, len);
-}
-
-function directorySha256(rootDir: string): string {
-  const hash = createHash('sha256');
-  const walk = (dir: string, prefix: string) => {
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        hash.update(`dir:${rel}\n`);
-        walk(full, rel);
-      } else if (entry.isFile()) {
-        hash.update(`file:${rel}\n`);
-        hash.update(normalizeTextBytesForHash(readFileSync(full), rel));
-      }
-    }
-  };
-  walk(rootDir, '');
-  return hash.digest('hex');
 }
 
 function skillVersion(skillDir: string): string {
@@ -391,7 +351,7 @@ export function shippedSkillNames(): string[] {
 
 function shippedSkills() {
   return readdirSync(source, { withFileTypes: true })
-    .filter(item => item.isDirectory() && !nonShippedSkills.has(item.name))
+    .filter(item => item.isDirectory() && existsSync(join(source, item.name, 'SKILL.md')))
     .map(item => item.name)
     .sort();
 }
@@ -402,11 +362,6 @@ function shippedAgents() {
     .filter(item => item.isFile() && item.name.endsWith('.md'))
     .map(item => item.name.replace(/\.md$/, ''))
     .sort();
-}
-
-function contentSha256(content: Buffer | string): string {
-  const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  return createHash('sha256').update(normalizeTextBytesForHash(bytes)).digest('hex');
 }
 
 function agentFileExtension(host: ProjectInstallHost | undefined): '.toml' | '.md' {
@@ -936,11 +891,12 @@ function projectRootTarget(root: string): InstallTarget {
 }
 
 function projectEvolveTarget(root: string): InstallTarget {
+  const target = evolveDir(root);
   return {
     host: 'evolve',
-    target: join(root, EVOLVE_DIR),
-    skillsDir: join(root, EVOLVE_DIR, 'skills'),
-    agentsDir: join(root, EVOLVE_DIR, 'agents'),
+    target,
+    skillsDir: join(target, 'skills'),
+    agentsDir: join(target, 'agents'),
     instructions: join(root, 'AGENTS.md'),
     skillsLabel: '.evolve/skills/',
   };
@@ -970,14 +926,18 @@ function resolveScopeTarget(root: string, scope: InstallScope, host: ProjectInst
   return scopeAndHost(root, scope, host);
 }
 
-// Several project hosts share AGENTS.md. Retain the paths of all regular (non-symlink) installed targets.
+// Several project hosts share AGENTS.md. Retain the paths of all installed targets (ignoring managed local links).
 function activeInstructionLabels(root: string, scope: InstallScope, path: string, requested: string[]): string[] {
   const targets = [
     ...(scope === 'project' ? [projectEvolveTarget(root), projectRootTarget(root)] : []),
     ...installHosts.map(host => scopeAndHost(root, scope, host)),
   ];
   return [...new Set([...requested, ...targets.filter(target =>
-    target.instructions === path && isRegularDirectory(target.skillsDir)).map(target => target.skillsLabel)])];
+    target.instructions === path
+    && (scope === 'user'
+      ? isRegularDirectory(target.skillsDir)
+      : (!isManagedTargetLinkedOnly(target, root) && hasEvolveSkillFiles(target.skillsDir, root))),
+  ).map(target => target.skillsLabel)])];
 }
 
 function managedInstructionStatus(path: string, labels: string[]): 'missing' | 'custom' | 'outdated' | 'up_to_date' {
@@ -993,7 +953,12 @@ function managedInstructionStatus(path: string, labels: string[]): 'missing' | '
   return block === buildManagedInstructions(labels, '\n') ? 'up_to_date' : 'outdated';
 }
 
-function targetAgentStatuses(target: InstallTarget, record: TargetManifestRecord | undefined): SkillInstallStatus[] {
+function targetAgentStatuses(
+  root: string,
+  scope: InstallScope,
+  target: InstallTarget,
+  record: TargetManifestRecord | undefined,
+): SkillInstallStatus[] {
   const shipped = shippedAgents();
   const shippedSet = new Set(shipped);
   const trackedAgents = record?.agents ?? {};
@@ -1002,7 +967,8 @@ function targetAgentStatuses(target: InstallTarget, record: TargetManifestRecord
   return names.flatMap<SkillInstallStatus>(name => {
     const dest = join(target.agentsDir, `${name}${ext}`);
     const info = lstatSync(dest, { throwIfNoEntry: false });
-    const onDisk = Boolean(info && !info.isSymbolicLink() && info.isFile());
+    const isManagedHardlink = scope === 'project' && isManagedLinkEntry(dest, root, 'agents');
+    const onDisk = Boolean(info && !info.isSymbolicLink() && info.isFile() && !isManagedHardlink);
     const tracked = trackedAgents[name];
     if (!shippedSet.has(name)) {
       if (!onDisk && !tracked) return [];
@@ -1053,11 +1019,13 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
     targets = installHosts.map(host => scopeAndHost(root, scope, host));
   } else {
     const allProjectTargets = [projectEvolveTarget(root), projectRootTarget(root), ...installHosts.map(host => scopeAndHost(root, scope, host))];
-    const active = allProjectTargets.filter(target =>
-      !isSymbolicLinkPath(target.skillsDir)
-      && !isSymbolicLinkPath(target.agentsDir)
-      && (Boolean(manifest.targets[resolve(target.skillsDir)]) || isRegularDirectory(target.skillsDir) || isRegularDirectory(target.agentsDir)),
-    );
+    const active = allProjectTargets.filter(target => {
+      if (isManagedTargetLinkedOnly(target, root)) return false;
+      const recorded = Boolean(manifest.targets[resolve(target.skillsDir)]);
+      return recorded
+        || hasEvolveSkillFiles(target.skillsDir, root)
+        || hasEvolveAgentFiles(target.agentsDir, target.host, root);
+    });
     targets = active.length ? active : [projectRootTarget(root)];
   }
 
@@ -1069,7 +1037,13 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
     const names = [...new Set([...shipped, ...Object.keys(trackedSkills), ...retiredShippedSkills])].sort();
     const skills = names.flatMap<SkillInstallStatus>(name => {
       const dest = join(target.skillsDir, name);
-      const onDisk = existsSync(join(dest, 'SKILL.md'));
+      const destInfo = lstatSync(dest, { throwIfNoEntry: false });
+      const onDisk = Boolean(
+        destInfo
+        && !destInfo.isSymbolicLink()
+        && destInfo.isDirectory()
+        && existsSync(join(dest, 'SKILL.md')),
+      );
       const tracked = trackedSkills[name];
       if (!shippedSet.has(name)) {
         if (!onDisk && !tracked) return [];
@@ -1106,7 +1080,7 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
         bundle_sha256: bundleHash,
       }];
     });
-    const agents = targetAgentStatuses(agentsTarget, record);
+    const agents = targetAgentStatuses(root, scope, agentsTarget, record);
     return {
       ...(target.host ? { host: target.host } : {}),
       root: target.target,
@@ -1670,7 +1644,7 @@ export function syncProjectSkills(
         if (!available.includes(name)) throw new InputError(`Project Skill package not found: skills/${name}`);
         return name;
       })
-    : available.filter(name => !nonShippedSkills.has(name));
+    : available;
   if (!selected.length) throw new InputError('No project Skill packages found to sync');
 
   const scope: InstallScope = options.scope ?? 'project';
@@ -1680,7 +1654,9 @@ export function syncProjectSkills(
     ? parseInstallTargets(options.host, scope)
     : ([...(scope === 'project' ? (['evolve'] as const) : []), ...installHosts]).filter(host => {
         const target = resolveScopeTarget(resolvedRoot, scope, host);
-        return Boolean(manifest.targets[resolve(target.skillsDir)]) || isRegularDirectory(target.skillsDir);
+        if (scope === 'project' && isManagedTargetLinkedOnly(target, resolvedRoot)) return false;
+        return Boolean(manifest.targets[resolve(target.skillsDir)])
+          || (scope === 'project' ? hasEvolveSkillFiles(target.skillsDir, resolvedRoot) : isRegularDirectory(target.skillsDir));
       });
   const selectedHosts: ProjectInstallHost[] = hostList.length ? hostList : [...installHosts];
   const now = new Date().toISOString();
@@ -1935,25 +1911,39 @@ export function pluginStatus(root: string, options: { scope?: InstallScope; host
   };
 }
 
-function hasEvolveSkillFiles(skillsDir: string): boolean {
-  if (!existsSync(skillsDir)) return false;
+function hasEvolveSkillFiles(skillsDir: string, root?: string): boolean {
+  if (!isRegularDirectory(skillsDir)) return false;
+  if (root && isManagedLinkContainer(skillsDir, root, 'skills')) return false;
   for (const name of [...shippedSkills(), ...retiredShippedSkills]) {
-    if (existsSync(join(skillsDir, name, 'SKILL.md'))) return true;
+    const dest = join(skillsDir, name);
+    const info = lstatSync(dest, { throwIfNoEntry: false });
+    if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
+    if (root && isManagedLinkEntry(dest, root, 'skills')) continue;
+    if (existsSync(join(dest, 'SKILL.md'))) return true;
   }
   return false;
 }
 
-function hasEvolveAgentFiles(agentsDir: string, host: ProjectInstallHost | undefined): boolean {
-  if (!existsSync(agentsDir)) return false;
+function hasEvolveAgentFiles(agentsDir: string, host: ProjectInstallHost | undefined, root?: string): boolean {
+  if (!isRegularDirectory(agentsDir)) return false;
+  if (root && isManagedLinkContainer(agentsDir, root, 'agents')) return false;
   const ext = agentFileExtension(host);
   for (const name of shippedAgents()) {
-    if (existsSync(join(agentsDir, `${name}${ext}`))) return true;
+    const dest = join(agentsDir, `${name}${ext}`);
+    const info = lstatSync(dest, { throwIfNoEntry: false });
+    if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+    if (root && isManagedLinkEntry(dest, root, 'agents')) continue;
+    return true;
   }
   return false;
 }
 
-function isSymbolicLinkPath(path: string): boolean {
-  return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+function isManagedTargetLinkedOnly(target: InstallTarget, root: string): boolean {
+  if (isManagedLinkContainer(target.skillsDir, root, 'skills') || isManagedLinkContainer(target.agentsDir, root, 'agents')) {
+    return true;
+  }
+  if (!target.host || target.host === 'evolve') return false;
+  return hasManagedLinksInHost(root, target.host);
 }
 
 function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: readonly ProjectInstallHost[]) {
@@ -1965,12 +1955,11 @@ function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: read
       const evolveTarget = projectEvolveTarget(root);
       const recorded = Boolean(manifest.targets[resolve(evolveTarget.skillsDir)]);
       if (
-        !isSymbolicLinkPath(evolveTarget.skillsDir)
-        && !isSymbolicLinkPath(evolveTarget.agentsDir)
+        !isManagedTargetLinkedOnly(evolveTarget, root)
         && (
           recorded
-          || (isRegularDirectory(evolveTarget.skillsDir) && hasEvolveSkillFiles(evolveTarget.skillsDir))
-          || (isRegularDirectory(evolveTarget.agentsDir) && hasEvolveAgentFiles(evolveTarget.agentsDir, 'evolve'))
+          || hasEvolveSkillFiles(evolveTarget.skillsDir, root)
+          || hasEvolveAgentFiles(evolveTarget.agentsDir, 'evolve', root)
         )
       ) {
         skillTargets.push(evolveTarget);
@@ -1981,12 +1970,11 @@ function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: read
       if (resolve(rootTarget.skillsDir) !== resolve(source)) {
         const recorded = Boolean(manifest.targets[resolve(rootTarget.skillsDir)]);
         if (
-          !isSymbolicLinkPath(rootTarget.skillsDir)
-          && !isSymbolicLinkPath(rootTarget.agentsDir)
+          !isManagedTargetLinkedOnly(rootTarget, root)
           && (
             recorded
-            || (isRegularDirectory(rootTarget.skillsDir) && hasEvolveSkillFiles(rootTarget.skillsDir))
-            || (isRegularDirectory(rootTarget.agentsDir) && hasEvolveAgentFiles(rootTarget.agentsDir, undefined))
+            || hasEvolveSkillFiles(rootTarget.skillsDir, root)
+            || hasEvolveAgentFiles(rootTarget.agentsDir, undefined, root)
           )
         ) {
           skillTargets.push(rootTarget);
@@ -2001,16 +1989,12 @@ function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: read
 
   for (const host of hostsToCheck) {
     const target = scopeAndHost(root, scope, host);
+    if (scope === 'project' && isManagedTargetLinkedOnly(target, root)) continue;
     const recorded = Boolean(manifest.targets[resolve(target.skillsDir)]);
-    if (
-      !isSymbolicLinkPath(target.skillsDir)
-      && !isSymbolicLinkPath(target.agentsDir)
-      && (
-        recorded
-        || (isRegularDirectory(target.skillsDir) && hasEvolveSkillFiles(target.skillsDir))
-        || (isRegularDirectory(target.agentsDir) && hasEvolveAgentFiles(target.agentsDir, host))
-      )
-    ) {
+    const hasFiles = scope === 'project'
+      ? (hasEvolveSkillFiles(target.skillsDir, root) || hasEvolveAgentFiles(target.agentsDir, host, root))
+      : (isRegularDirectory(target.skillsDir) || isRegularDirectory(target.agentsDir));
+    if (recorded || hasFiles) {
       skillTargets.push(target);
     }
   }
@@ -2053,7 +2037,10 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
 
   const plan = new Map<InstallScope, { skillTargets: InstallTarget[]; pluginHosts: PluginHost[] }>();
   for (const scope of scopesToScan) {
-    const detected = detectScopeTargets(resolvedRoot, scope, requestedFilter);
+    const scopeHosts = scope === 'user' && requestedFilter
+      ? requestedFilter.filter((host): host is InstallHost => host !== 'evolve')
+      : requestedFilter;
+    const detected = detectScopeTargets(resolvedRoot, scope, scopeHosts);
     plan.set(scope, {
       skillTargets: options.plugin ? [] : detected.skillTargets,
       pluginHosts: detected.pluginHosts,
@@ -2165,6 +2152,11 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
     }
   }
 
+  const touchedProjectSource = skillTargetResults.some(
+    item => item.scope === 'project' && (item.host === 'evolve' || item.host === undefined),
+  );
+  const refreshedLinks = touchedProjectSource ? refreshManagedSkillLinksAfterUpdate(resolvedRoot) : null;
+
   const touchedScopes = scopesToScan.filter(scope => {
     const entry = plan.get(scope);
     return Boolean(entry && (entry.skillTargets.length > 0 || entry.pluginHosts.length > 0));
@@ -2189,5 +2181,6 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
       upgraded: pluginTargetResults.filter(item => item.action_status === 'upgraded').map(item => `${item.scope}:${item.host}`),
       kept: pluginTargetResults.filter(item => item.action_status === 'kept').map(item => `${item.scope}:${item.host}`),
     },
+    ...(refreshedLinks ? { links: refreshedLinks } : {}),
   };
 }

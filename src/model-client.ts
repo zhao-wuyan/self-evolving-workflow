@@ -34,15 +34,26 @@ export function createModelClient(root: string): LlmClient {
   if (!url.pathname.endsWith('/chat/completions')) {
     url.pathname = url.pathname.replace(/\/$/, '') + '/chat/completions';
   }
-  const model = requireText(settings.model, 'LLM model (memory config or AGENT_MEMORY_LLM_MODEL)');
-  const key = process.env.AGENT_MEMORY_LLM_API_KEY;
+  const model = requireText(settings.model, 'LLM model (kb config, config.json, or AGENT_MEMORY_LLM_MODEL)');
+  const key = settings.apiKey;
   const timeoutMs = settings.timeoutMs ?? 240_000;
+  const payloadBase: Record<string, unknown> = {
+    ...(settings.extraBody ?? {}),
+    model,
+    ...(settings.reasoningEffort !== undefined ? { reasoning_effort: settings.reasoningEffort } : {}),
+    ...(settings.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings.maxTokens !== undefined ? { max_tokens: settings.maxTokens } : {}),
+    ...(settings.topP !== undefined ? { top_p: settings.topP } : {}),
+  };
   return {
     async chat({ system, prompt }) {
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(key && { Authorization: `Bearer ${key}` }) },
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }] }),
+        body: JSON.stringify({
+          ...payloadBase,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        }),
         signal: AbortSignal.timeout(timeoutMs),
       });
       const rawBody = await response.text();

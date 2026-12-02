@@ -66,8 +66,8 @@ npm install -g "https://github.com/zhao-wuyan/self-evolving-workflow/releases/do
 # 2. 在项目根目录安装 Skill（推荐 --host evolve 安装到隔离目录 .evolve/skills/ 与 .evolve/agents/，不干扰未装 Evolve 的同事）
 evolve skill install --scope project --host evolve --yes
 evolve ignore
-# 按需在本机建立宿主软链接并自动写入 .git/info/exclude（仅本机生效，不提交到 Git）
-evolve skill link --host agy
+# 按需在本机逐项软链接到宿主目录并写入 .git/info/exclude（与项目已有 skill 共存，加 --install-hook 新 worktree 自动补链）
+evolve skill link --host agy --install-hook
 
 # 或直接安装到跨宿主目录 .agents/skills/，或导出各宿主原生插件包
 evolve skill install --scope project --host agy --yes
@@ -87,7 +87,7 @@ evolve search "回归测试" --mode context --session quickstart
 
 ### 插件与 Marketplace 安装（Claude Code · Codex · Antigravity）
 
-仓库已内置三平台插件与 Marketplace 清单（`.claude-plugin/`、`.codex-plugin/`、`.agents/plugins/marketplace.json`、`.antigravity-plugin/`），支持从仓库直接安装或通过 `evolve` CLI 导出隔离插件包（自动排除测试包 `release-gate`）：
+仓库已内置三平台插件与 Marketplace 清单（`.claude-plugin/`、`.codex-plugin/`、`.agents/plugins/marketplace.json`、`.antigravity-plugin/`），支持从仓库直接安装或通过 `evolve` CLI 导出隔离插件包：
 
 ```sh
 # 1. 通过 evolve CLI 生成/安装原生插件包（支持 --scope project|user 与 --host codex|claude|agy|all）

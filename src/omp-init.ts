@@ -5,7 +5,10 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { InputError, evolveDir } from './common.js';
 import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
-import { formatSkillLinkSummary, linkHostChoices, parseLinkArgs, selectLinkHost } from './omp-link.js';
+import {
+  formatSkillLinkHookSummary, formatSkillLinkSummary, hasWindowsAgentEperm, linkHostChoices,
+  parseLinkArgs, promptWindowsAgentFallback, selectLinkHost, summarizeLinkedContainers,
+} from './omp-link.js';
 import { handleOmpMigration } from './omp-migrate.js';
 import { handleOmpOpenViking } from './omp-openviking.js';
 import { handleOmpUpdate, updateCompletions } from './omp-update.js';
@@ -16,7 +19,10 @@ import {
   installSkills, installStatus, projectInstructionPlan, provisionProjectInstructions,
   renameWithRetry, shippedSkillNames, type ProjectInstallHost,
 } from './workflow-install.js';
-import { manageSkillLinks } from './workflow-link.js';
+import {
+  hasManagedLinksInHost, linkHostTargets, manageSkillLinkHooks, manageSkillLinks,
+  type LinkHost,
+} from './workflow-link.js';
 import { workflowHead } from './workflow-skills.js';
 
 const commandName = 'evolve-init';
@@ -42,9 +48,12 @@ const ignoreCompletions = [
 ] as const;
 
 const linkCompletions = [
-  { value: 'link apply', label: 'apply', description: '建立本机宿主软链接并写入 .git/info/exclude（默认）' },
-  { value: 'link status', label: 'status', description: '查看本机软链接与 .git/info/exclude 状态' },
+  { value: 'link apply', label: 'apply', description: '按子项合并建立本机宿主软链接并写入 .git/info/exclude（默认）' },
+  { value: 'link status', label: 'status', description: '查看本机软链接、断链硬链接与 .git/info/exclude 状态' },
   { value: 'link remove', label: 'remove', description: '移除受管软链接并清理 .git/info/exclude' },
+  { value: 'link hook install', label: 'hook install', description: '安装本机 Git post-checkout/post-merge 自动补链 hook' },
+  { value: 'link hook status', label: 'hook status', description: '查看本机 Git 自动补链 hook 状态' },
+  { value: 'link hook remove', label: 'hook remove', description: '移除本机 Git 自动补链 hook' },
 ] as const;
 
 export interface SkillDirChoice {
@@ -148,6 +157,14 @@ export function hasTrackedEvolveSkills(root: string, skillsDir: string): boolean
   }
 }
 
+function hostForSkillsRel(rel: string): LinkHost | undefined {
+  const normalized = rel.replace(/\/+$/, '');
+  for (const [host, cfg] of Object.entries(linkHostTargets) as Array<[LinkHost, { skills: string; agents?: string }]>) {
+    if (cfg.skills === normalized) return host;
+  }
+  return undefined;
+}
+
 export function migrateSkillDirectory(
   root: string,
   fromDir: string,
@@ -172,7 +189,8 @@ export function migrateSkillDirectory(
     throw new InputError(`原目录 ${fromDir} 是软链接，无法直接迁移。`);
   }
   const toInfo = lstatSync(toSkillsAbs, { throwIfNoEntry: false });
-  if (toInfo?.isSymbolicLink()) {
+  const toHost = hostForSkillsRel(toRel);
+  if (toInfo?.isSymbolicLink() || (toHost && hasManagedLinksInHost(root, toHost))) {
     throw new InputError(`目标目录 ${toDir} 当前是软链接，请先运行 /evolve-init link remove 清理后再切换目录。`);
   }
   const toAgentsAbs = toAgentsDir ? resolve(root, toAgentsDir.replace(/\/+$/, '')) : undefined;
@@ -391,11 +409,32 @@ export async function maybeLinkLocalHosts(
   }
   if (!host) return '暂未建立（后续可运行 /evolve-init link）';
   try {
-    const linked = manageSkillLinks(root, 'apply', { host });
-    const created = linked.entries
-      .filter(item => item.status === 'linked' || item.status === 'kept')
-      .map(item => item.link_path);
-    const note = linked.warnings.length ? `；${linked.warnings.join('；')}` : '';
+    let linked = manageSkillLinks(root, 'apply', { host });
+    if (hasWindowsAgentEperm(linked)) {
+      const fallback = await promptWindowsAgentFallback(ctx);
+      if (fallback === 'hardlink') {
+        linked = manageSkillLinks(root, 'apply', { host, agentFallback: 'hardlink' });
+      }
+    }
+    const created = summarizeLinkedContainers(linked);
+    const trackedPrefix = 'Refusing to link over Git-tracked path:';
+    const trackedPaths: string[] = [];
+    const otherWarnings: string[] = [];
+    for (const warning of [...new Set(linked.warnings)]) {
+      if (warning.startsWith(trackedPrefix)) {
+        trackedPaths.push(warning.slice(trackedPrefix.length).trim());
+      } else {
+        otherWarnings.push(warning);
+      }
+    }
+    const notes: string[] = [...otherWarnings];
+    if (trackedPaths.length) {
+      const sample = trackedPaths.length > 2
+        ? `${trackedPaths.slice(0, 2).join('、')} 等 ${trackedPaths.length} 项`
+        : trackedPaths.join('、');
+      notes.push(`${sample} 仍在 Git 索引中，请先提交旧目录移除变更后再运行 /evolve-init link`);
+    }
+    const note = notes.length ? `；${notes.join('；')}` : '';
     return created.length
       ? `已链接 ${created.join('、')}（已写入 .git/info/exclude${note}）`
       : `未新增链接${note}`;
@@ -477,15 +516,42 @@ function handleIgnoreSubcommand(rest: string, ctx: OmpCommandContext): void {
 async function handleLinkSubcommand(rest: string, ctx: OmpCommandContext): Promise<void> {
   const parsed = parseLinkArgs(rest);
   if (parsed.action === 'help') {
-    ctx.ui.notify('/evolve-init link [apply|status|remove] [agy|omp|claude|codex|all]\n将 .evolve/skills（与 .evolve/agents）软链接到本机宿主目录并自动写入 .git/info/exclude。', 'info');
+    ctx.ui.notify(
+      '/evolve-init link [apply|status|remove|hook] [agy|omp|claude|codex|all] [--mode entries|dir] [--agent-fallback skip|hardlink] [--all-worktrees] [--install-hook]\n'
+      + '将 .evolve/skills（与 .evolve/agents）按子项合并软链接到本机宿主目录并自动写入 .git/info/exclude。',
+      'info',
+    );
     return;
   }
-  const host = parsed.host ?? (parsed.action === 'status' ? undefined : await selectLinkHost(parsed.action, ctx));
-  if (parsed.action !== 'status' && !host) {
+  if (parsed.action === 'hook') {
+    const hookRes = manageSkillLinkHooks(ctx.cwd, parsed.hookAction);
+    ctx.ui.notify(formatSkillLinkHookSummary(hookRes), 'info');
+    return;
+  }
+  const host = parsed.host ?? (parsed.action === 'status' || parsed.allWorktrees ? undefined : await selectLinkHost(parsed.action, ctx));
+  if (parsed.action !== 'status' && !parsed.allWorktrees && !host) {
     ctx.ui.notify('已取消，未修改本地软链接。', 'info');
     return;
   }
-  const result = manageSkillLinks(ctx.cwd, parsed.action, { host });
+  let result = manageSkillLinks(ctx.cwd, parsed.action, {
+    host,
+    mode: parsed.mode,
+    agentFallback: parsed.agentFallback,
+    allWorktrees: parsed.allWorktrees,
+    installHook: parsed.installHook,
+  });
+  if (parsed.action === 'apply' && !parsed.agentFallback && hasWindowsAgentEperm(result)) {
+    const fallback = await promptWindowsAgentFallback(ctx);
+    if (fallback === 'hardlink') {
+      result = manageSkillLinks(ctx.cwd, 'apply', {
+        host,
+        mode: parsed.mode,
+        agentFallback: 'hardlink',
+        allWorktrees: parsed.allWorktrees,
+        installHook: parsed.installHook,
+      });
+    }
+  }
   ctx.ui.notify(formatSkillLinkSummary(result), 'info');
 }
 

@@ -4,7 +4,17 @@ import {
   type AgentMemoryContextScope,
   type AgentMemoryEnvelope,
 } from './context-envelope.js';
-import { codeMatchesPaths, isCodeLockError, type CodeGraph } from './code.js';
+import { CodeIndexDeferredError, codeMatchesPaths, isCodeLockError, type CodeGraph } from './code.js';
+
+function isSkippableCodeError(error: unknown): boolean {
+  return isCodeLockError(error) || error instanceof CodeIndexDeferredError;
+}
+
+function warnSkippedCodeSearch(error: unknown): void {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\.+$/, '');
+  const formatted = message.startsWith('[evolve:code]') ? message : `[evolve:code] ${message}`;
+  console.warn(`${formatted}; skipping code results for this query.`);
+}
 import { InputError, NotFoundError, pageOffset, pagination, requireText, searchLimit } from './common.js';
 import type { KnowledgeFilters, KnowledgeKind, KnowledgeRecord, KnowledgeStore } from './kb.js';
 import type { MemorySearchOptions } from './memory.js';
@@ -84,9 +94,8 @@ export async function search(sources: SearchSources, query: string, options: Sea
     try {
       return await sources.code.search(text, limit);
     } catch (error) {
-      if (scope === 'all' && (sources.wiki || sources.memory) && isCodeLockError(error)) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[evolve:code] ${message}; skipping code results for this query.`);
+      if (scope === 'all' && (sources.wiki || sources.memory) && isSkippableCodeError(error)) {
+        warnSkippedCodeSearch(error);
         return [];
       }
       throw error;
@@ -257,7 +266,7 @@ export interface UnifiedCodeHit {
 export type UnifiedSearchHit = (KnowledgeRecord & { score: number }) | UnifiedCodeHit;
 
 export interface UnifiedSearchSources {
-  kb?: Pick<KnowledgeStore, 'search' | 'constraints'> & Partial<Pick<KnowledgeStore, 'recordHits' | 'getSearchHitCounts'>>;
+  kb?: Pick<KnowledgeStore, 'search' | 'constraints'> & Partial<Pick<KnowledgeStore, 'recordHits' | 'getSearchHitCounts' | 'getFeedbackPenalties'>>;
   code?: Pick<CodeGraph, 'search'>;
 }
 
@@ -359,15 +368,20 @@ function uniqueProjectFirst<T extends { kind: string; id: string; scope: string 
   return [...unique.values()];
 }
 
-function fuseSearchLists(lists: UnifiedSearchHit[][], query: string): UnifiedSearchHit[] {
+function fuseSearchLists(
+  lists: UnifiedSearchHit[][],
+  query: string,
+  feedbackPenalties: ReadonlyMap<string, number> = new Map(),
+): UnifiedSearchHit[] {
   const concepts = extractQueryConcepts(query);
   return rrfMerge(lists.map(uniqueProjectFirst), hitKey, CROSS_SOURCE_RRF_K)
     .map(({ rrfScore, ...hit }) => {
       const conflictFactor = hit.source === 'kb'
         ? (hit.confidence === 'contested' ? 0.5 : hit.status === 'needs_review' ? 0.6 : hit.conflictsWith?.length ? 0.7 : 1)
         : 1;
+      const feedbackFactor = hit.source === 'kb' ? (feedbackPenalties.get(hitKey(hit)) ?? 1) : 1;
       const coverageFactor = computeQueryCoverageFactor(hit, concepts);
-      return { ...hit, score: rrfScore * authorityWeights[hit.kind] * conflictFactor * coverageFactor };
+      return { ...hit, score: rrfScore * authorityWeights[hit.kind] * conflictFactor * feedbackFactor * coverageFactor };
     })
     .sort((left, right) => right.score - left.score || hitKey(left).localeCompare(hitKey(right)));
 }
@@ -493,10 +507,9 @@ export async function unifiedSearch(
     try {
       rawHits = await sources.code.search(text, 100, { paths: options.paths });
     } catch (error) {
-      // 混合检索包含知识库时，冷建库或并发锁冲突只降级代码片段，不阻塞规则与记忆检索。
-      if (from.includes('kb') && isCodeLockError(error)) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[evolve:code] ${message}; skipping code results for this query.`);
+      // 混合检索包含知识库时，冷建库、超大延期或并发锁冲突只降级代码片段，不阻塞规则与记忆检索。
+      if (from.includes('kb') && isSkippableCodeError(error)) {
+        warnSkippedCodeSearch(error);
         return [];
       }
       throw error;
@@ -518,8 +531,14 @@ export async function unifiedSearch(
     Promise.all(kinds.map(readKnowledge)),
     readCode(),
   ]);
-  const merged = fuseSearchLists([...knowledgeLists, code], text);
+  const feedbackPenalties = applyDecay !== false && from.includes('kb') && sources.kb?.getFeedbackPenalties
+    ? sources.kb.getFeedbackPenalties(scope)
+    : new Map<string, number>();
+  const merged = fuseSearchLists([...knowledgeLists, code], text, feedbackPenalties);
   const hitCounts = explore !== false && from.includes('kb') ? sources.kb?.getSearchHitCounts?.(scope) : undefined;
+  const isExploreEligible = (hit: UnifiedSearchHit) =>
+    hit.source !== 'kb' ||
+    (hit.status === 'active' && hit.confidence !== 'contested' && !hit.conflictsWith?.length && !feedbackPenalties.has(hitKey(hit)));
   const recordKbHits = (items: ReadonlyArray<UnifiedSearchHit>) => {
     if (trackUsage === false || !sources.kb?.recordHits) return;
     const kbItems = items.filter((item): item is KnowledgeRecord & { score: number } => item.source === 'kb');
@@ -530,6 +549,7 @@ export async function unifiedSearch(
       ? applyBoundedExploration(merged, {
           limit, page: 1, getId: hitKey, getScore: hit => hit.score, searchHits: hitCounts,
           minRelevanceRatio: EXPLORE_MIN_RELEVANCE_RATIO,
+          isEligible: isExploreEligible,
         })
       : merged;
     const results = ranked.slice(offset, offset + limit);
@@ -556,12 +576,14 @@ export async function unifiedSearch(
     ? applyBoundedExploration(rawReferences, {
         limit, page: 1, getId: hitKey, getScore: hit => hit.score, searchHits: hitCounts,
         minRelevanceRatio: EXPLORE_MIN_RELEVANCE_RATIO,
+        isEligible: isExploreEligible,
       })
     : rawReferences).slice(0, limit);
   const episodic = (hitCounts?.size
     ? applyBoundedExploration(rawEpisodic, {
         limit, page: 1, getId: hitKey, getScore: hit => hit.score, searchHits: hitCounts,
         minRelevanceRatio: EXPLORE_MIN_RELEVANCE_RATIO,
+        isEligible: isExploreEligible,
       })
     : rawEpisodic).slice(0, limit);
   recordKbHits([

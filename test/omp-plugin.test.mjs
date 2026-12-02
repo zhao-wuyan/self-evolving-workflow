@@ -853,14 +853,14 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
   } });
 
   await initHandler('openviking', ctx);
-  assert.equal(selectTitles.length, 2);
+  assert.ok(selectTitles.length >= 2);
   assert.match(selectTitles[0], /Skills 安装目录/);
   assert.match(selectTitles[1], /软链接/);
   assert.match(output, /项目初始化完成/);
   assert.match(output, /Skills 目录：\.evolve\/skills\//);
   assert.match(output, /Agents 目录：\.evolve\/agents\//);
   assert.match(output, /忽略规则：已补齐 \.gitignore/);
-  assert.match(output, /本地软链接：已链接 \.agents\/skills、\.agents\/agents/);
+  assert.match(output, /本地软链接：已链接 \.agents\/skills/);
   assert.match(output, /引导规则：已补齐 AGENTS\.md/);
 
   // .evolve/skills 与 .evolve/agents 均写入本地 Git 基线，且 .evolve/agents 不上传 OpenViking 远端。
@@ -875,12 +875,34 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
 
   // 本地软链接可用、受 .git/info/exclude 忽略且工作区对软链接目录干净。
   assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
-  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), true);
+  if (selectTitles.length === 2) {
+    // 非 Windows EPERM 环境（Linux/macOS 或 Windows 已开 Developer Mode）agents 也已直接链接。
+    assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), true);
+  } else {
+    // Windows 无开发者模式触发了硬链接/跳过选择弹窗，默认选中第一项“跳过 agents”。
+    assert.match(selectTitles[2], /开发者模式|agents/i);
+  }
   assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
   assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /Activation guard/i);
   assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /\.evolve\/skills\//);
 
-  // /evolve-init link status 与 remove 闭环。
+  // /evolve-init link status 与 remove 闭环；若 Windows 触发 EPERM，测试交互选择“使用 NTFS 硬链接”。
+  if (selectTitles.length > 2) {
+    const hardlinkCtx = Object.assign({}, ctx, {
+      ui: {
+        ...ctx.ui,
+        async select(title, options) {
+          if (title.includes('开发者模式') || title.includes('agents')) {
+            return options.find(item => item.includes('硬链接')) ?? options[1];
+          }
+          return options[0];
+        },
+      },
+    });
+    await initHandler('link apply agy', hardlinkCtx);
+    assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), true);
+    assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
+  }
   await initHandler('link status', ctx);
   assert.match(output, /\.agents\/skills -> \.evolve\/skills：已建立链接/);
   await initHandler('link remove agy', ctx);
@@ -925,7 +947,7 @@ test('OMP /evolve-init initializes a project purely locally without OpenViking c
   assert.match(output, /本地项目初始化完成/);
   assert.match(output, /Skills 目录：\.evolve\/skills\//);
   assert.match(output, /忽略规则：已补齐 \.gitignore/);
-  assert.match(output, /本地软链接：已链接 \.agents\/skills、\.agents\/agents/);
+  assert.match(output, /本地软链接：已链接 \.agents\/skills/);
   assert.match(output, /引导规则：已补齐 AGENTS\.md/);
   assert.equal(existsSync(join(f.root, '.evolve/openviking.json')), false);
   assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);

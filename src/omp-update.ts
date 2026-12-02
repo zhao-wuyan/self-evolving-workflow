@@ -8,6 +8,7 @@ import {
   installHosts, installStatus, pluginStatus, updateWorkflow,
   type SkillInstallStatus,
 } from './workflow-install.js';
+import { hasManagedLinksInHost, isManagedLinkContainer, type LinkHost } from './workflow-link.js';
 
 const bundledSkillsSource = resolve(fileURLToPath(new URL('../skills', import.meta.url)));
 
@@ -78,6 +79,20 @@ function isSymlink(path: string): boolean {
   return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
 }
 
+function isLinkedHostTarget(
+  root: string,
+  target: { host?: string; skills_dir: string; agents_dir: string },
+): boolean {
+  if (isSymlink(target.skills_dir) || isSymlink(target.agents_dir)) return true;
+  if (isManagedLinkContainer(target.skills_dir, root, 'skills') || isManagedLinkContainer(target.agents_dir, root, 'agents')) {
+    return true;
+  }
+  if (target.host && target.host !== 'evolve') {
+    return hasManagedLinksInHost(root, target.host as LinkHost);
+  }
+  return false;
+}
+
 export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Promise<void> {
   const parsed = parseUpdateArgs(rest);
   if (parsed.help) {
@@ -91,11 +106,10 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
 
   const root = realpathSync(ctx.cwd);
   const status = installStatus(root, { scope: 'project', ...(parsed.host ? { host: parsed.host } : {}) });
-  const symlinkedTargets = status.targets.filter(target => isSymlink(target.skills_dir) || isSymlink(target.agents_dir));
+  const symlinkedTargets = status.targets.filter(target => isLinkedHostTarget(root, target));
   const installedSkillTargets = status.targets.filter(target =>
     resolve(target.skills_dir) !== bundledSkillsSource
-    && !isSymlink(target.skills_dir)
-    && !isSymlink(target.agents_dir)
+    && !isLinkedHostTarget(root, target)
     && (target.manifest_recorded || target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
   );
   const plugins = pluginStatus(root, { scope: 'project' });

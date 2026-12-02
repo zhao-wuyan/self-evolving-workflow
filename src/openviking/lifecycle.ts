@@ -71,7 +71,9 @@ const targetToSkillRoot: Readonly<Record<OpenVikingSkillTarget, ProjectSkillRoot
 function recoverableInstalledSkills(root: string) {
   return installStatus(root).targets.flatMap(target => target.skills.flatMap(skill => {
     if (skill.status !== 'up_to_date') return [];
-    const path = relative(root, join(target.skills_dir, skill.name)).split('\\').join('/');
+    const abs = join(target.skills_dir, skill.name);
+    if (lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
+    const path = relative(root, abs).split('\\').join('/');
     if (!isProjectSkillPath(path + '/') || gitText(root, ['ls-files', '--', path + '/'])) return [];
     return [path];
   })).sort();

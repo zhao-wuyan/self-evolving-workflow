@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { evolvePath, InputError } from '../common.js';
+import { syncConfiguredSkillLinks } from '../workflow-link.js';
 import { agentIdentifier, type WorktreeInfo, type WorktreeSpec } from './types.js';
 
 export interface GitWorktreeEntry {
@@ -94,6 +95,8 @@ export class WorktreeManager {
     } else {
       runGit(['worktree', 'add', '-b', branch, targetPath, baseRef], repoRoot);
     }
+
+    syncConfiguredSkillLinks(targetPath);
 
     if (spec.setupCommand?.trim()) {
       const setup = spawnSync(spec.setupCommand, {
