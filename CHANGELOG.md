@@ -4,6 +4,7 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 
 ## [Unreleased]
 
+- 同步上游 v0.8.1–v0.8.3 并升级 `evolve skill link` 为默认 `--mode entries` 子项合并链接模式（支持未跟踪哈希残留替换、Windows `agents` `--agent-fallback skip|hardlink`、多 worktree 共享偏好/独立状态、`--all-worktrees` 与可选本机 Git `post-checkout`/`post-merge` hook），保留 OpenViking 集成、个人跨项目经验与 `omp` 宿主支持。
 - 同步上游 v0.8.0（新增 `evolve update` / `evolve skill update` 一键安装更新与 `ew-skill-design` 自进化闭环指南），适配 `.evolve/skills` 隔离目录、软链接跳过与 `omp` 宿主，保留 OpenViking 集成、个人跨项目经验与通用 CLI 发布流程。
 - 同步上游 v0.7.0（新增原生会话收尾队列 `native_closeouts`、`evolve kb closeouts|doctor|storage|feedback|harvest pending`、`evolve --version`、统一托管 `rules/AGENTS.md` 及检索/CodeGraph 修复），保留 OpenViking 集成、个人跨项目经验、通用 CLI 发布流程与 OMP 宿主支持。
 - 同步上游 v0.6.0（新增跨宿主历史信号收集 `evolve history`、Agent 原生自进化路线与 `evolve skill sync` / `validate --all`），保留 OpenViking 集成、个人跨项目经验与 OMP 宿主支持。
@@ -13,6 +14,52 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 - OpenViking 远端 Memory 支持 `kb get --pick`、`q-N:idx` 和批量读取，文本输出继续保存远端读取证据。
 - 共用模型客户端接纳上游响应校验，正确报告截断、仅推理输出和服务端错误。
 - OMP 会话中的知识提炼与审阅可复用 `@memory` 角色及认证，使用无工具 SDK 会话；未配置独立 HTTP 模型时自动选择，候选审批流程保持。
+
+## [0.8.3] - 2026-12-02
+
+### 中文说明
+
+- **Windows 安装与同步瞬态锁重试（PR #1，@zhao-wuyan）**：在 [src/workflow-install.ts](src/workflow-install.ts) 新增 `renameWithRetry`（仅在 `win32` 对 `EPERM` / `EBUSY` / `EACCES` 做有界指数退避 `[25, 50, 100, 200, 400]` ms 重试），提取公共 `replacePathAtomic` 统一 Skill/Agent/Plugin 安装与 `syncProjectSkills` 的原子替换逻辑，并为 `rmSync` 清理调用补充 `{ maxRetries: 5, retryDelay: 50 }`，同时在 `test/evolve-workflow.test.mjs` 新增对应单元测试。
+- **移除 `release-gate` 非发布示例包并沉淀发版记忆**：删除 `skills/release-gate`、`skills/.npmignore`、相关排除白名单与 `release-gate-flow` 示例脚本/夹具（保留通用 `skill-evolution` 回归），同步更新文档与 `entries/release-guide` Wiki，并将项目标准 npm / GitHub Release 发布流程保存到项目 `episodic` 记忆（`project-release-workflow`）。
+- **验证**：`npm run build` 通过、全部 `16` 个测试文件 `161/161` 通过（148/148 其余套件 + `test/evolve-workflow.test.mjs` 13/13，其中 `memory-hook-fixes.test.mjs` 并发超时项单独复跑 `9/9` 通过）、`npm run test:ew-layout` 通过、`skill validate --all` `31/31` 通过、`npm pack --dry-run` `354` 个文件（8.7 MB）。
+
+### English Summary
+
+- **Transient Windows Lock Retry for Skill/Agent/Plugin Install Rename (PR #1, @zhao-wuyan)**: Added bounded exponential backoff `renameWithRetry` (`[25, 50, 100, 200, 400]` ms on `win32` for `EPERM` / `EBUSY` / `EACCES`) and shared `replacePathAtomic` in `src/workflow-install.ts` across skill/agent/plugin install, `syncProjectSkills`, and atomic manifest writes, added `{ maxRetries: 5, retryDelay: 50 }` on `rmSync` cleanups, and covered all branches with unit tests in `test/evolve-workflow.test.mjs`.
+- **Remove `release-gate` Non-Shipped Skill & Persist Release Workflow in Memory**: Removed `skills/release-gate`, `skills/.npmignore`, `nonShippedSkills` exclusions, and `release-gate-flow` test fixtures (keeping `test/skill-evolution.test.mjs`), updated docs and `entries/release-guide` Wiki, and persisted the standard npm/GitHub release workflow in `episodic` memory (`project-release-workflow`).
+- **Verification**: `npm run build` passed; all 16 test files passed (`161/161`, with `memory-hook-fixes.test.mjs` verified `9/9` standalone after a parallel contention timeout); `npm run test:ew-layout` passed; `skill validate --all` `31/31` passed; `npm pack --dry-run` 354 files (8.7 MB unpacked).
+
+## [0.8.2] - 2026-12-02
+
+### 中文说明
+
+- **记忆生命周期（`active` / `superseded` / `archived`）与取代链路**：新增 `MemoryLifecycleStatus`、`status` 与 `superseded_by` 列（兼容只读/历史库延迟检查），默认检索、列表与 Exact 匹配过滤已取代或归档记录（支持 `--status deprecated|all` 追溯），并在 `kb add` / `kb update` 打通 `--status` 与 `--supersedes`。
+- **反馈驱动衰减与检索降权闭环**：扩展 `computeDecayFactor` 与 `applyBoundedExploration`，使 `kb feedback` 的 `ineffective` / `conflict` 统计持久化至 `memory_usage` 与 `wiki_usage`，加速负向记录衰减并在 RRF 融合、Exact 排序与探索提权中进行惩罚/屏蔽。
+- **全量冲突/包含与膨胀 Lint 治理**：`kb lint` 移除 300 条记忆截断上限，新增 `bloated_memory`（`>8,000` P2 / `>32,000` P1）、`subset_duplicate`、`needs_review` 与 `apps|packages` 代码锚点；`knowledge-conflict` 补齐预计算特征剪枝、分句级 `opposite_stance` 与对齐一致的 `subset_containment` 检测；`extractMemoryInputs` 新增按 `AGENT_MEMORY_MAX_PROMPT_CHARS`（默认 `18,000`）分块裁剪，避免小上下文模型收尾溢出。
+- **验证**：`npm run build` 通过、16 个测试文件 160/160 通过、`npm run test:ew-layout` 通过、`npm run test:release-gate-flow` 通过、`skill validate --all` 32/32 通过、`npm pack --dry-run` 354 个文件（8.7 MB）。
+
+### English Summary
+
+- **Episodic Memory Lifecycle (`active` / `superseded` / `archived`)**: Added `MemoryLifecycleStatus`, `status`, and `superseded_by` columns with read-only legacy DB compatibility, filtered default search/list/exact queries to `active` records (preserving `--status deprecated|all`), and wired `--status` / `--supersedes` in `kb add` and `kb update`.
+- **Feedback-Driven Decay & Search Demotion Loop**: Extended `computeDecayFactor` and `applyBoundedExploration` with persisted `helpful_count`, `ineffective_count`, and `conflict_count` across `memory_usage` and `wiki_usage`, accelerating decay and demoting penalized/contested entries in RRF, exact search, and exploration slots.
+- **Full-Corpus Conflict/Containment Lint & Prompt Chunking**: Removed the 300-record cap in `kb lint`, added `bloated_memory`, `subset_duplicate`, negative-feedback `needs_review`, and `apps|packages` repo anchors; added precomputed pruning, clause-level `opposite_stance`, and step-1 `subset_containment` in `knowledge-conflict`; added `AGENT_MEMORY_MAX_PROMPT_CHARS` (default `18,000`) chunking in `extractMemoryInputs`.
+- **Verification**: `npm run build` passed; all 16 test files passed (`160/160`); `npm run test:ew-layout` passed; `npm run test:release-gate-flow` passed; `skill validate --all` `32/32` passed; `npm pack --dry-run` 354 files (8.7 MB unpacked).
+
+## [0.8.1] - 2026-12-01
+
+### 中文说明
+
+- **外部 OpenAI 兼容 API 配置扩展与凭证隔离**：扩展 `evolve kb config`（交互式 TUI、`-` 清空字段、脱敏预览及 `--reasoning-effort` / `--temperature` / `--max-tokens` / `--top-p` / `--clear-model`，拒绝明文 `--api-key`）、`config.json` 与 `AGENT_MEMORY_LLM_*` 环境变量（支持 `apiKey`、`reasoningEffort`、`temperature`、`maxTokens`、`topP`、`extraBody`），在切换 `baseUrl` 时隔离不同端点的凭证与模型私有参数，并增强 `kb doctor` 与模型请求转发。
+- **CodeGraph 大库保护与未建库延期退避**：新增 `CodeGraph.shouldDeferInitialAutoBuild()` 与 `CodeIndexDeferredError`，使 `CodeGraph.refresh()` 复用自动刷新阈值与锁退避保护；修复纯数字 `codegraph.lock` PID 解析，新增 15 秒长阶段进度心跳，并在混合检索（`unifiedSearch` / `search`）与 `--liftoff-only` 预检中优雅降级。
+- **Windows 测试清理修复**：将 `test/knowledge-pipeline.test.mjs` 临时目录清理从同步 `rmSync` 改为异步 `fs/promises.rm`，确保正确等待已分离 worker 退出并避免 `EBUSY`。
+- **验证**：`npm test` 156/156 通过、`npm run test:ew-layout` 通过、`npm run test:release-gate-flow` 通过（`candidate_passed: true`、`rollback: verified`）、`skill validate --all` 32/32 通过、`npm pack --dry-run` 354 个文件（8.6 MB）。
+
+### English Summary
+
+- **Extended External OpenAI-Compatible API Config & Endpoint Isolation**: Added `apiKey`, `reasoningEffort`, `temperature`, `maxTokens`, `topP`, and `extraBody` support across interactive `evolve kb config` TUI (with `-` field clearing, secret redaction, `--reasoning-effort`/`--temperature`/`--max-tokens`/`--top-p`/`--clear-model`, and no plaintext `--api-key`), `config.json`, `AGENT_MEMORY_LLM_*` env vars, `kb doctor`, and model requests, isolating credentials and model-specific parameters when switching `baseUrl`.
+- **CodeGraph Protection & Uninitialized Repo Deferral**: Added `CodeGraph.shouldDeferInitialAutoBuild()` and `CodeIndexDeferredError`, routed `CodeGraph.refresh()` through auto-refresh threshold/lock safeguards, fixed decimal PID parsing in `codegraph.lock`, added a 15s progress heartbeat for long indexing phases, and degraded gracefully in mixed search and `--liftoff-only` prechecks.
+- **Windows Test Cleanup Fix**: Switched `test/knowledge-pipeline.test.mjs` temp fixture cleanup from `rmSync` to `fs/promises.rm` so retries wait cleanly for detached workers on Windows.
+- **Verification**: `npm test` 156/156 passed; `npm run test:ew-layout` passed; `npm run test:release-gate-flow` passed (`candidate_passed: true`, `rollback: verified`); `skill validate --all` 32/32 passed; `npm pack --dry-run` 354 files (8.6 MB unpacked).
 
 ## [0.8.0] - 2026-11-28
 

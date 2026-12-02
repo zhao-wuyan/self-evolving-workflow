@@ -101,15 +101,20 @@ evolve --help
   evolve skill install [包名...] [--host codex|claude|agy|omp|all]
   ```
 
-- **团队隔离布局与本机软链接（`evolve skill link`）**：当团队其他成员未安装 Evolve 时，推荐用 `--host evolve` 将资产安装到 `.evolve/skills/` 与 `.evolve/agents/`（主流 AI 宿主不会自动扫描），且 `AGENTS.md` 受管规则已内置无 CLI 激活守卫（未安装 CLI/插件时静默跳过）。本地需要让宿主直接识别 Skill 与 Agent 时，执行：
+- **团队隔离布局与本机软链接（`evolve skill link`）**：当团队其他成员未安装 Evolve，或项目 `.claude/skills/`、`.agents/skills/` 已存在自定义 Skill 时，推荐用 `--host evolve` 将资产安装到 `.evolve/skills/` 与 `.evolve/agents/`（`AGENTS.md` 受管规则已内置无 CLI 激活守卫），本地按需建立受管子项软链接：
 
   ```sh
-  evolve skill link --host agy          # 建立 .agents/skills 与 .agents/agents 软链接并写入 .git/info/exclude
-  evolve skill link status              # 查看当前仓库软链接与 exclude 状态
-  evolve skill link remove --host agy   # 移除受管软链接并清理 .git/info/exclude（不删 .evolve/ 源文件）
+  evolve skill link --host agy                  # 默认 --mode entries：逐项链接并写入 .git/info/exclude，与已有 skill 共存
+  evolve skill link --host agy --install-hook   # 同时安装本机 Git post-checkout/post-merge hook（新 worktree / pull 自动补链）
+  evolve skill link --all-worktrees             # 按本机已保存偏好一次同步所有活跃 worktree
+  evolve skill link status                      # 查看链接、断链硬链接与 exclude 状态
+  evolve skill link remove --host agy           # 移除受管链接并清理 exclude（保留公司原有文件与 .evolve/ 源文件）
+  evolve skill link hook status|remove          # 查看或移除本机 Git hook（若仓库配置了 core.hooksPath 如 husky 则保持不动）
   ```
 
-  Windows 下自动使用目录联接（Junction，无需管理员权限）；Codex 因 Agent 需 `.toml` 格式会自动跳过 `.evolve/agents` 软链接并提示改用 `--scope user --host codex`。
+  - 未入 Git 且与当前源或 `install-manifest.json` 哈希一致的安装残留会自动无损替换为软链接；已被 Git 跟踪或内容不同的同名路径始终保留并报告 `conflict`。
+  - Windows 未开启 Developer Mode 时，`skills/*` 子目录使用免权限 Junction 正常链接，`agents/*.md` 文件软链接遇 `EPERM` 默认跳过；如需启用硬链接可显式传入 `--agent-fallback hardlink`（注意：源文件原子更新或 `git pull` 会导致硬链接断链成过期副本，需重跑 `evolve skill link` 或 `evolve update` 刷新；外观与普通文件无异且不可跨盘符）。Codex 因 Agent 需 `.toml` 格式会自动跳过 `.evolve/agents` 软链接并提示改用 `--scope user --host codex`。
+  - 执行 `evolve update` 更新 `.evolve/` 后会自动刷新当前 worktree 已存在的受管宿主链接；`evolve skill status` 也会自动忽略这些受管软链接与硬链接。
 - **项目级提交到 Git**：按项目安装后，请将已安装的 Skill 目录（推荐隔离目录 `.evolve/skills/`，或 `.agents/skills/`、`.codex/skills/`、`.claude/skills/`、`.omp/skills/`、`skills/`）与 `AGENTS.md` / `CLAUDE.md` 提交到 Git，以便 Evolve 将 Run 绑定到固定 Git 提交版本。使用 OpenViking 同步时，每个仓库只应保留唯一一套工作流 Skill 目录（`evolve openviking init` 默认复用已有单套目录，全新仓库默认安装到 `.evolve/skills/` 并本地提交 `.evolve/agents/`，不上传 Agents 到远端；可传 `--host` 覆盖或 `--instructions` 补齐 `AGENTS.md`），避免与 `--plugin --scope project --host all` 混用产生多份副本。若在 OMP 中未安装 OMP 插件、仅使用全局 `evolve` CLI，可执行一次 `evolve skill install --scope user --host omp --yes`（写入 `~/.omp/agent/agents/` 全局生效）或使用 `--host omp`（写入项目 `.omp/agents/`）兜底子 Agent 定义。
 - **忽略本地运行时产物**：索引、数据库与过程文件统一保存在项目根目录的 `.evolve/` 下，可直接运行 `evolve ignore`（或先用 `evolve ignore check` 预览）自动在仓库根 `.gitignore` 补齐 `/.evolve/*`（放行 `.evolve/openviking.json`、`.evolve/evolution.json`、`.evolve/skills/` 与 `.evolve/agents/`）、`/.agent-memory/` 与 `/.codegraph/` 规则。
 
@@ -117,7 +122,7 @@ evolve --help
 
 ## 3. 作为原生插件安装（Claude Code · Codex · Antigravity）
 
-除直接拷贝松散的 `skills/` 目录外，本仓库也内置三平台插件与 Marketplace 清单，并可通过 `evolve skill install --plugin` 生成或安装隔离的宿主插件包（自动排除非发布测试包 `release-gate`）。
+除直接拷贝松散的 `skills/` 目录外，本仓库也内置三平台插件与 Marketplace 清单，并可通过 `evolve skill install --plugin` 生成或安装隔离的宿主插件包。
 
 > **同步安装 `evolve` CLI**：Claude Code、Codex 与 Antigravity 的原生 `plugin install` 不会自动安装全局 CLI。若先安装宿主插件，请按本文第 1 节从本 fork 的 GitHub Release 安装 CLI（引导规则也会提示检查 `evolve --version`）。
 

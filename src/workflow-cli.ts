@@ -23,7 +23,7 @@ import {
   pluginStatus, syncProjectSkills, updateWorkflow, workflowDocument, workflowDocuments,
 } from './workflow-install.js';
 import { ignoreHelp, manageEvolveIgnore } from './workflow-ignore.js';
-import { linkHelp, manageSkillLinks } from './workflow-link.js';
+import { linkHelp, manageSkillLinkHooks, manageSkillLinks } from './workflow-link.js';
 import { runOpenVikingCli, openVikingHelp } from './openviking/cli.js';
 import { readProject } from './openviking/config.js';
 import { isUnavailable, OpenVikingClient } from './openviking/client.js';
@@ -49,6 +49,7 @@ const options = {
   stream: bool, timeout: string, force: bool, 'delete-branch': bool, branch: string, 'base-ref': string,
   project: string, global: bool, apply: bool, 'knowhow-only': bool,
   scope: string, host: string, skill: strings, yes: bool, upgrade: bool, prune: bool, plugin: bool,
+  'agent-fallback': string, 'all-worktrees': bool, 'if-configured': bool, 'install-hook': bool, quiet: bool,
   commit: string, relation: string, related: string, approval: string, limit: string, all: bool,
 } as const;
 
@@ -66,7 +67,7 @@ const usage = [
   'evolve update [<package>...] [--plugin] [--scope project|user] [--host evolve|codex|claude|agy|omp|all] [--force]',
   'evolve skill install|upgrade|update|sync [<package>...] [--plugin] [--scope project|user] [--host evolve|codex|claude|agy|omp|all] [--path <dir>] [--yes]',
   'evolve skill status [--plugin] [--scope project|user] [--host evolve|codex|claude|agy|omp|all]',
-  'evolve skill link [apply|status|remove] --host <codex|claude|agy|omp|all> [--root <project>]',
+  'evolve skill link [apply|status|remove|hook] [--host codex|claude|agy|omp|all] [--mode entries|dir] [--agent-fallback skip|hardlink] [--all-worktrees] [--install-hook]',
   'evolve skill validate|workflows [show <id>]',
   'evolve history collect|list|search|show [options]',
   'evolve agent exec <prompt> --to codex|agy|claude|omp --mode analysis|write [--worktree <name> | --isolate] [--agent-session <id>] [--stream] [--timeout <ms>]',
@@ -121,16 +122,23 @@ function needsWasmCodeGraph(group: string | undefined, action: string | undefine
       return true;
     }
   };
+  const skipsAutoBuild = () => {
+    try {
+      return CodeGraph.hasActiveLock(root) || CodeGraph.shouldDeferInitialAutoBuild(root);
+    } catch {
+      return false;
+    }
+  };
   if (group === 'search') {
     const scope = typeof values.scope === 'string' ? values.scope : (values.global ? 'global' : 'local');
     if (scope === 'global') return false;
     const from = typeof values.from === 'string' ? values.from.split(',').map(item => item.trim()) : ['all'];
     if (!from.some(item => item === 'code' || item === 'all')) return false;
-    // 已有活跃锁占用时 search 会快速降级只读或跳过代码，避免无谓的 --liftoff-only 子进程重启。
-    return !ready() && !CodeGraph.hasActiveLock(root);
+    // 已有活跃锁占用或达到自动构建阈值时跳过 --liftoff-only 子进程重启。
+    return !ready() && !skipsAutoBuild();
   }
   if (group === 'session' && (action === 'open' || action === 'create')) {
-    return existsSync(join(root, '.git')) && !ready();
+    return existsSync(join(root, '.git')) && !ready() && !skipsAutoBuild();
   }
   return false;
 }
@@ -495,10 +503,33 @@ async function runWorkflowCli(argv: string[]) {
         : installStatus(root, { scope: installScope(), host: values.host }));
     }
     if (action === 'link' || action === 'unlink') {
+      if (action === 'link' && args[0] === 'hook') {
+        if (args.length > 2) throw new InputError(linkHelp);
+        const hookAction = select(args[1] ?? 'install', ['install', 'status', 'remove'] as const, 'link hook action');
+        const res = manageSkillLinkHooks(root, hookAction);
+        if (!values.quiet) print(res);
+        return;
+      }
       if (args.length > 1) throw new InputError(linkHelp);
       const rawSub = action === 'unlink' ? 'remove' : (args[0] ?? 'apply');
-      const mode = rawSub === 'unlink' ? 'remove' : select(rawSub, ['apply', 'status', 'remove'] as const, 'link action');
-      return print(manageSkillLinks(root, mode, { host: values.host }));
+      const linkAction = rawSub === 'unlink' ? 'remove' : select(rawSub, ['apply', 'status', 'remove'] as const, 'link action');
+      const linkMode = values.mode === undefined
+        ? undefined
+        : select(values.mode, ['entries', 'dir'] as const, 'link mode');
+      const agentFallback = values['agent-fallback'] === undefined
+        ? undefined
+        : select(values['agent-fallback'], ['skip', 'hardlink'] as const, 'agent fallback');
+      const res = manageSkillLinks(root, linkAction, {
+        host: values.host,
+        mode: linkMode,
+        agentFallback,
+        allWorktrees: Boolean(values['all-worktrees']),
+        ifConfigured: Boolean(values['if-configured']),
+        installHook: Boolean(values['install-hook']),
+        quiet: Boolean(values.quiet),
+      });
+      if (!values.quiet) print(res);
+      return;
     }
     if (action === 'validate') {
       if (values.all) {
