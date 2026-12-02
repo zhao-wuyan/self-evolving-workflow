@@ -470,28 +470,36 @@ function readWorktreeStateFast(root: string): WorktreeLinkState {
   return { schema_version: 'evolve-local-links/1.0', hardlinks: {} };
 }
 
-function otherWorktreeHasHostLinks(root: string, host: LinkHost): boolean {
-  const selfNorm = normalizePathForCompare(root);
-  for (const wtRoot of listActiveWorktreeRoots(root)) {
-    if (normalizePathForCompare(wtRoot) === selfNorm) continue;
-    if (hasManagedLinksInHost(wtRoot, host)) return true;
+interface ResolvedGitPaths {
+  root: string;
+  gitDir: string;
+  gitCommonDir: string;
+  excludePath: string;
+}
+
+function resolveGitPaths(cwd: string): ResolvedGitPaths {
+  const lines = runGit(cwd, [
+    'rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir', '--git-path', 'info/exclude',
+  ]).split(/\r?\n/);
+  if (lines.length < 4) {
+    throw new InputError(`Unexpected git rev-parse output in ${cwd}`);
   }
-  return false;
+  const root = resolve(lines[0].trim());
+  const absFromCwd = (raw: string) => (isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw));
+  return {
+    root,
+    gitDir: absFromCwd(lines[1].trim()),
+    gitCommonDir: absFromCwd(lines[2].trim()),
+    excludePath: absFromCwd(lines[3].trim()),
+  };
 }
 
-function resolveGitDir(root: string): string {
-  const raw = runGit(root, ['rev-parse', '--git-dir']);
-  return isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
-}
-
-function resolveGitCommonDir(root: string): string {
-  const raw = runGit(root, ['rev-parse', '--git-common-dir']);
-  return isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
-}
-
-function resolveExcludePath(root: string): string {
-  const raw = runGit(root, ['rev-parse', '--git-path', 'info/exclude']);
-  return isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
+function tryResolveGitPaths(cwd: string): ResolvedGitPaths | null {
+  try {
+    return resolveGitPaths(cwd);
+  } catch {
+    return null;
+  }
 }
 
 function readJsonSafe<T>(path: string): T | null {
@@ -514,8 +522,8 @@ function writeJsonSafe(path: string, value: unknown): void {
   }
 }
 
-function readRepoPrefs(root: string): RepoLinkPrefs | null {
-  const prefsPath = join(resolveGitCommonDir(root), prefsFileName);
+function readRepoPrefs(gitCommonDir: string): RepoLinkPrefs | null {
+  const prefsPath = join(gitCommonDir, prefsFileName);
   const parsed = readJsonSafe<Partial<RepoLinkPrefs>>(prefsPath);
   if (!parsed || parsed.schema_version !== 'evolve-link-prefs/1.0' || !Array.isArray(parsed.hosts)) return null;
   const hosts = parsed.hosts.filter((item): item is LinkHost => linkHosts.includes(item as LinkHost));
@@ -536,8 +544,8 @@ function readRepoPrefs(root: string): RepoLinkPrefs | null {
   };
 }
 
-function writeRepoPrefs(root: string, prefs: RepoLinkPrefs): void {
-  const prefsPath = join(resolveGitCommonDir(root), prefsFileName);
+function writeRepoPrefs(gitCommonDir: string, prefs: RepoLinkPrefs): void {
+  const prefsPath = join(gitCommonDir, prefsFileName);
   if (!prefs.hosts.length) {
     rmSync(prefsPath, { force: true, ...RM_RETRY_OPTIONS });
     return;
@@ -545,8 +553,8 @@ function writeRepoPrefs(root: string, prefs: RepoLinkPrefs): void {
   writeJsonSafe(prefsPath, prefs);
 }
 
-function readWorktreeState(root: string): WorktreeLinkState {
-  const statePath = join(resolveGitDir(root), worktreeStateFileName);
+function readWorktreeState(gitDir: string): WorktreeLinkState {
+  const statePath = join(gitDir, worktreeStateFileName);
   const parsed = readJsonSafe<Partial<WorktreeLinkState>>(statePath);
   if (parsed?.schema_version === 'evolve-local-links/1.0' && parsed.hardlinks && typeof parsed.hardlinks === 'object') {
     return { schema_version: 'evolve-local-links/1.0', hardlinks: { ...parsed.hardlinks } };
@@ -554,8 +562,8 @@ function readWorktreeState(root: string): WorktreeLinkState {
   return { schema_version: 'evolve-local-links/1.0', hardlinks: {} };
 }
 
-function writeWorktreeState(root: string, state: WorktreeLinkState): void {
-  const statePath = join(resolveGitDir(root), worktreeStateFileName);
+function writeWorktreeState(gitDir: string, state: WorktreeLinkState): void {
+  const statePath = join(gitDir, worktreeStateFileName);
   if (!Object.keys(state.hardlinks).length) {
     rmSync(statePath, { force: true, ...RM_RETRY_OPTIONS });
     return;
@@ -620,11 +628,10 @@ function listActiveWorktreeRoots(root: string): string[] {
   return roots.length ? roots : [resolve(root)];
 }
 
-function otherWorktreeUsesPattern(root: string, excludePattern: string): boolean {
+function otherWorktreeUsesPattern(otherWorktrees: readonly string[], excludePattern: string): boolean {
+  if (!otherWorktrees.length) return false;
   const relPath = excludePattern.replace(/^\/+/, '');
-  const selfNorm = normalizePathForCompare(root);
-  for (const wtRoot of listActiveWorktreeRoots(root)) {
-    if (normalizePathForCompare(wtRoot) === selfNorm) continue;
+  for (const wtRoot of otherWorktrees) {
     const candidateAbs = join(wtRoot, relPath);
     const info = lstatSync(candidateAbs, { throwIfNoEntry: false });
     if (!info) continue;
@@ -635,13 +642,20 @@ function otherWorktreeUsesPattern(root: string, excludePattern: string): boolean
         return true;
       }
     } else if (kind === 'agents' && info.isFile()) {
-      const wtState = readWorktreeState(wtRoot);
+      const wtState = readWorktreeStateFast(wtRoot);
       if (wtState.hardlinks[relPath]) return true;
       const fileName = relPath.split('/').pop()!;
       for (const srcDir of candidateSourceDirs(wtRoot, 'agents', sources)) {
         if (sameInode(candidateAbs, join(srcDir, fileName))) return true;
       }
     }
+  }
+  return false;
+}
+
+function otherWorktreeHasHostLinks(otherWorktrees: readonly string[], host: LinkHost): boolean {
+  for (const wtRoot of otherWorktrees) {
+    if (hasManagedLinksInHost(wtRoot, host)) return true;
   }
   return false;
 }
@@ -743,23 +757,38 @@ function maybeRemoveEmptyUntrackedDir(root: string, relDir: string): void {
   }
 }
 
-function deleteExcludeIfUnused(root: string, nextExcludes: Set<string>, pattern: string): void {
-  if (!otherWorktreeUsesPattern(root, pattern)) {
+function deleteExcludeIfUnused(
+  getOtherWorktrees: () => readonly string[],
+  nextExcludes: Set<string>,
+  pattern: string,
+): void {
+  if (!nextExcludes.has(pattern)) return;
+  if (!otherWorktreeUsesPattern(getOtherWorktrees(), pattern)) {
     nextExcludes.delete(pattern);
   }
 }
 
 function manageSkillLinksSingleWorktree(
-  root: string,
+  gitPaths: ResolvedGitPaths,
   action: SkillLinkAction,
   options: SkillLinkOptions,
+  preloadedWorktrees?: readonly string[],
 ): SkillLinkResult {
-  const excludePath = resolveExcludePath(root);
+  const { root, gitDir, gitCommonDir, excludePath } = gitPaths;
   const sources = resolveSources(root);
-  const existingPrefs = readRepoPrefs(root);
-  const worktreeState = readWorktreeState(root);
+  const existingPrefs = readRepoPrefs(gitCommonDir);
+  const worktreeState = readWorktreeState(gitDir);
   let stateDirty = false;
   let excludesDirty = false;
+
+  let cachedOtherWorktrees: readonly string[] | undefined;
+  const getOtherWorktrees = (): readonly string[] => {
+    if (cachedOtherWorktrees !== undefined) return cachedOtherWorktrees;
+    const selfNorm = normalizePathForCompare(root);
+    const all = preloadedWorktrees ?? listActiveWorktreeRoots(root);
+    cachedOtherWorktrees = all.filter(wt => normalizePathForCompare(wt) !== selfNorm);
+    return cachedOtherWorktrees;
+  };
 
   const mode: SkillLinkMode = options.mode ?? existingPrefs?.mode ?? 'entries';
   const warnings: string[] = [];
@@ -922,7 +951,7 @@ function manageSkillLinksSingleWorktree(
           if (action === 'remove') {
             if (managedContainer) {
               removeSymlinkOnly(containerAbs);
-              deleteExcludeIfUnused(root, nextExcludes, containerExclude);
+              deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, containerExclude);
               excludesDirty = true;
               removedHosts.add(host);
               entries.push({
@@ -960,7 +989,7 @@ function manageSkillLinksSingleWorktree(
           }
           // Lossless migration: remove managed directory link before creating real container dir
           removeSymlinkOnly(containerAbs);
-          deleteExcludeIfUnused(root, nextExcludes, containerExclude);
+          deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, containerExclude);
           excludesDirty = true;
         } else if (containerInfo && !containerInfo.isDirectory()) {
           entries.push({
@@ -1082,10 +1111,10 @@ function manageSkillLinksSingleWorktree(
 
         if (action === 'remove') {
           if (!containerInfo) {
-            deleteExcludeIfUnused(root, nextExcludes, containerExclude);
+            deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, containerExclude);
             for (const pattern of [...nextExcludes]) {
               if (pattern.startsWith(`${containerExclude}/`)) {
-                deleteExcludeIfUnused(root, nextExcludes, pattern);
+                deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, pattern);
               }
             }
             for (const key of Object.keys(worktreeState.hardlinks)) {
@@ -1111,7 +1140,7 @@ function manageSkillLinksSingleWorktree(
 
             if (diskEntry.isSymbolicLink() && isManagedEntrySymlink(entryAbs, root, kind, sources)) {
               removeSymlinkOnly(entryAbs);
-              deleteExcludeIfUnused(root, nextExcludes, entryExclude);
+              deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, entryExclude);
               excludesDirty = true;
               removedCount += 1;
               entries.push({
@@ -1134,7 +1163,7 @@ function manageSkillLinksSingleWorktree(
                 safeUnlinkHardlink(entryAbs, matchingActiveSource);
                 delete worktreeState.hardlinks[entryRel];
                 stateDirty = true;
-                deleteExcludeIfUnused(root, nextExcludes, entryExclude);
+                deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, entryExclude);
                 excludesDirty = true;
                 removedCount += 1;
                 entries.push({
@@ -1153,7 +1182,7 @@ function manageSkillLinksSingleWorktree(
                   safeUnlinkHardlink(entryAbs, itemSourceAbs);
                   delete worktreeState.hardlinks[entryRel];
                   stateDirty = true;
-                  deleteExcludeIfUnused(root, nextExcludes, entryExclude);
+                  deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, entryExclude);
                   excludesDirty = true;
                   removedCount += 1;
                   entries.push({
@@ -1179,12 +1208,12 @@ function manageSkillLinksSingleWorktree(
             }
           }
 
-          deleteExcludeIfUnused(root, nextExcludes, containerExclude);
+          deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, containerExclude);
           for (const pattern of [...nextExcludes]) {
             if (pattern.startsWith(`${containerExclude}/`)) {
               const rel = pattern.slice(1);
               if (!lstatSync(join(root, rel), { throwIfNoEntry: false })) {
-                deleteExcludeIfUnused(root, nextExcludes, pattern);
+                deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, pattern);
                 excludesDirty = true;
               }
             }
@@ -1229,7 +1258,7 @@ function manageSkillLinksSingleWorktree(
             const entryExclude = `/${entryRel}`;
             if (diskEntry.isSymbolicLink() && isManagedEntrySymlink(entryAbs, root, kind, sources)) {
               removeSymlinkOnly(entryAbs);
-              deleteExcludeIfUnused(root, nextExcludes, entryExclude);
+              deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, entryExclude);
               excludesDirty = true;
               entries.push({
                 host,
@@ -1247,7 +1276,7 @@ function manageSkillLinksSingleWorktree(
                 safeUnlinkHardlink(entryAbs, null);
                 delete worktreeState.hardlinks[entryRel];
                 stateDirty = true;
-                deleteExcludeIfUnused(root, nextExcludes, entryExclude);
+                deleteExcludeIfUnused(getOtherWorktrees, nextExcludes, entryExclude);
                 excludesDirty = true;
                 entries.push({
                   host,
@@ -1573,7 +1602,7 @@ function manageSkillLinksSingleWorktree(
       writeManagedExcludes(excludePath, [...nextExcludes]);
     }
     if (action !== 'status' && stateDirty) {
-      writeWorktreeState(root, worktreeState);
+      writeWorktreeState(gitDir, worktreeState);
     }
   }
 
@@ -1584,7 +1613,7 @@ function manageSkillLinksSingleWorktree(
     for (const host of appliedHosts) {
       mergedFallbacks[host] = effectiveFallbacks.get(host) ?? mergedFallbacks[host] ?? 'skip';
     }
-    writeRepoPrefs(root, {
+    writeRepoPrefs(gitCommonDir, {
       schema_version: 'evolve-link-prefs/1.0',
       hosts: mergedHosts,
       mode,
@@ -1594,13 +1623,13 @@ function manageSkillLinksSingleWorktree(
   } else if (action === 'remove' && removedHosts.size > 0 && existingPrefs) {
     const remainingHosts = existingPrefs.hosts.filter(host => {
       if (!removedHosts.has(host)) return true;
-      return otherWorktreeHasHostLinks(root, host);
+      return otherWorktreeHasHostLinks(getOtherWorktrees(), host);
     });
     const nextFallbacks = { ...existingPrefs.agent_fallback };
     for (const host of removedHosts) {
       if (!remainingHosts.includes(host)) delete nextFallbacks[host];
     }
-    writeRepoPrefs(root, {
+    writeRepoPrefs(gitCommonDir, {
       schema_version: 'evolve-link-prefs/1.0',
       hosts: remainingHosts,
       mode: existingPrefs.mode,
@@ -1624,7 +1653,7 @@ function manageSkillLinksSingleWorktree(
   };
 
   if (action === 'apply' && options.installHook) {
-    result.hook = manageSkillLinkHooks(root, 'install');
+    result.hook = manageSkillLinkHooksWithPaths(gitPaths, 'install');
     if (result.hook.warnings.length) {
       result.warnings.push(...result.hook.warnings);
     }
@@ -1638,20 +1667,22 @@ export function manageSkillLinks(
   action: SkillLinkAction = 'apply',
   options: SkillLinkOptions = {},
 ): SkillLinkResult {
-  const root = runGit(cwd, ['rev-parse', '--show-toplevel']);
-  const primary = manageSkillLinksSingleWorktree(root, action, options);
+  const gitPaths = resolveGitPaths(cwd);
+  const preloadedWorktrees = options.allWorktrees ? listActiveWorktreeRoots(gitPaths.root) : undefined;
+  const primary = manageSkillLinksSingleWorktree(gitPaths, action, options, preloadedWorktrees);
 
-  if (options.allWorktrees) {
-    const selfNorm = normalizePathForCompare(root);
-    const others = listActiveWorktreeRoots(root).filter(wt => normalizePathForCompare(wt) !== selfNorm);
+  if (options.allWorktrees && preloadedWorktrees) {
+    const selfNorm = normalizePathForCompare(gitPaths.root);
+    const others = preloadedWorktrees.filter(wt => normalizePathForCompare(wt) !== selfNorm);
     const results: SkillLinkResult[] = [];
     for (const wtRoot of others) {
-      const wtResult = manageSkillLinksSingleWorktree(wtRoot, action, {
+      const wtPaths = resolveGitPaths(wtRoot);
+      const wtResult = manageSkillLinksSingleWorktree(wtPaths, action, {
         ...options,
         allWorktrees: false,
         installHook: false,
         ifConfigured: action === 'apply' ? true : options.ifConfigured,
-      });
+      }, preloadedWorktrees);
       results.push(wtResult);
     }
     primary.worktrees = results;
@@ -1736,12 +1767,11 @@ function removeHookBlock(hookPath: string): 'removed' | 'missing' {
   return 'removed';
 }
 
-export function manageSkillLinkHooks(
-  cwd: string,
+function manageSkillLinkHooksWithPaths(
+  gitPaths: ResolvedGitPaths,
   action: SkillLinkHookAction = 'install',
 ): SkillLinkHookResult {
-  const root = runGit(cwd, ['rev-parse', '--show-toplevel']);
-  const commonDir = resolveGitCommonDir(root);
+  const { root, gitCommonDir: commonDir } = gitPaths;
   const hooksDir = join(commonDir, 'hooks');
   const customHooksPath = tryRunGit(root, ['config', '--get', 'core.hooksPath']) || null;
   const hookNames: ReadonlyArray<'post-checkout' | 'post-merge'> = ['post-checkout', 'post-merge'];
@@ -1787,6 +1817,13 @@ export function manageSkillLinkHooks(
     hooks,
     warnings,
   };
+}
+
+export function manageSkillLinkHooks(
+  cwd: string,
+  action: SkillLinkHookAction = 'install',
+): SkillLinkHookResult {
+  return manageSkillLinkHooksWithPaths(resolveGitPaths(cwd), action);
 }
 
 // --- Helpers exported for workflow-install.ts & orchestrator/worktree.ts ---
@@ -1839,11 +1876,11 @@ export function hasManagedLinksInHost(root: string, host: LinkHost): boolean {
 
 export function syncConfiguredSkillLinks(cwd: string): SkillLinkResult | null {
   try {
-    const root = tryRunGit(cwd, ['rev-parse', '--show-toplevel']);
-    if (!root) return null;
-    const prefs = readRepoPrefs(root);
+    const gitPaths = tryResolveGitPaths(cwd);
+    if (!gitPaths) return null;
+    const prefs = readRepoPrefs(gitPaths.gitCommonDir);
     if (!prefs?.hosts.length) return null;
-    return manageSkillLinks(root, 'apply', { ifConfigured: true, quiet: true });
+    return manageSkillLinksSingleWorktree(gitPaths, 'apply', { ifConfigured: true, quiet: true });
   } catch {
     return null;
   }
@@ -1851,16 +1888,16 @@ export function syncConfiguredSkillLinks(cwd: string): SkillLinkResult | null {
 
 export function refreshManagedSkillLinksAfterUpdate(root: string): SkillLinkResult | null {
   try {
-    const gitRoot = tryRunGit(root, ['rev-parse', '--show-toplevel']);
-    if (!gitRoot) return null;
-    const sources = resolveSources(gitRoot);
+    const gitPaths = tryResolveGitPaths(root);
+    if (!gitPaths) return null;
+    const sources = resolveSources(gitPaths.root);
     if (!sources.skills) return null;
-    const prefs = readRepoPrefs(gitRoot);
-    const activeHosts = linkHosts.filter(host => hasManagedLinksInHost(gitRoot, host));
+    const prefs = readRepoPrefs(gitPaths.gitCommonDir);
+    const activeHosts = linkHosts.filter(host => hasManagedLinksInHost(gitPaths.root, host));
     if (!activeHosts.length) return null;
-    const hasLegacyOnly = !prefs && activeHosts.every(host => isManagedLinkContainer(join(gitRoot, linkHostTargets[host].skills), gitRoot, 'skills'));
+    const hasLegacyOnly = !prefs && activeHosts.every(host => isManagedLinkContainer(join(gitPaths.root, linkHostTargets[host].skills), gitPaths.root, 'skills'));
     if (hasLegacyOnly) return null;
-    return manageSkillLinks(gitRoot, 'apply', {
+    return manageSkillLinksSingleWorktree(gitPaths, 'apply', {
       host: activeHosts.join(','),
       mode: prefs?.mode ?? 'entries',
       quiet: true,
