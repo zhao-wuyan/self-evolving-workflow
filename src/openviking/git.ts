@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InputError } from '../common.js';
@@ -60,15 +60,18 @@ export function skillAssets(root: string, commit: string) {
 }
 export function assertCleanIndex(root: string) {
   if (gitText(root, ['diff', '--cached', '--name-only'])) throw new InputError('OPENVIKING_STAGED_CHANGES');
-  gitText(root, ['var', 'GIT_AUTHOR_IDENT']);
-  gitText(root, ['var', 'GIT_COMMITTER_IDENT']);
+  const vars = gitText(root, ['var', '-l']);
+  if (!/^GIT_AUTHOR_IDENT=.+/m.test(vars)) gitText(root, ['var', 'GIT_AUTHOR_IDENT']);
+  if (!/^GIT_COMMITTER_IDENT=.+/m.test(vars)) gitText(root, ['var', 'GIT_COMMITTER_IDENT']);
 }
 export function assertManagedClean(root: string, paths: string[] = projectSkillRoots.map(skillRoot => skillRoot + '/')) {
   assertCleanIndex(root);
   if (paths.length && gitText(root, ['status', '--porcelain', '--untracked-files=all', '--', ...paths])) {
     throw new InputError('OPENVIKING_MANAGED_DIRTY');
   }
-  const evolvePaths = paths.filter(path => path === '.evolve/skills/' || path === '.evolve/agents/');
+  const evolvePaths = paths.filter(path =>
+    (path === '.evolve/skills/' || path === '.evolve/agents/') && existsSync(join(root, path.slice(0, -1))),
+  );
   if (evolvePaths.length) {
     const exclusions = paths.filter(path => path.startsWith(':(exclude,literal).evolve/skills/') || path.startsWith(':(exclude,literal).evolve/agents/'));
     if (gitText(root, ['status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...evolvePaths, ...exclusions])) {
@@ -111,10 +114,22 @@ export function createAssetCommit(root: string, base: string, files: AssetFile[]
     return gitText(root, ['commit-tree', tree, '-p', base, '-m', message]);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
-export function applyAssetCommit(root: string, base: string, candidate: string) {
-  assertManagedClean(root);
-  if (workflowHead(root) === candidate) return candidate;
-  if (workflowHead(root) !== base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
+export function applyAssetCommit(root: string, base: string, candidate: string, options?: { verifiedClean?: boolean }) {
+  if (!options?.verifiedClean) assertManagedClean(root);
+  const head = workflowHead(root);
+  if (head === candidate) return candidate;
+  if (head !== base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
   gitBytes(root, ['merge', '--ff-only', candidate]);
+  return candidate;
+}
+export function applyMaterializedAssetCommit(root: string, base: string, candidate: string, message: string) {
+  assertCleanIndex(root);
+  const head = workflowHead(root);
+  if (head === candidate) return candidate;
+  if (head !== base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
+  // 资产文件已落盘并逐字节校验通过：原子推进 HEAD 并同步索引，避免删除后重新 checkout 数百个小文件。
+  gitBytes(root, ['update-ref', '-m', message, 'HEAD', candidate, base]);
+  gitBytes(root, ['read-tree', '--reset', candidate]);
+  gitBytes(root, ['update-index', '-q', '--refresh']);
   return candidate;
 }

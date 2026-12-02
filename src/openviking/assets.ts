@@ -139,6 +139,30 @@ export async function downloadAsset(client: OpenVikingClient, project: OpenVikin
 async function existingBytes(client: OpenVikingClient, uri: string) {
   try { return await client.download(uri); } catch (error) { if (!isMissing(error)) throw error; }
 }
+export async function runBounded<T>(items: readonly T[], concurrency: number, worker: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (!items.length) return;
+  let next = 0;
+  let failed: unknown;
+  let hasFailed = false;
+  const limit = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (!hasFailed) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await worker(items[index], index);
+      } catch (error) {
+        if (!hasFailed) {
+          hasFailed = true;
+          failed = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (hasFailed) throw failed;
+}
+const ASSET_IO_CONCURRENCY = 8;
 export async function publishRelease(client: OpenVikingClient, project: OpenVikingProject, manifest: ProjectManifest,
   bytes: ReadonlyMap<string, Buffer>, expectedHead: Buffer | null): Promise<ProjectHead> {
   validateManifest(manifest, project);
@@ -174,9 +198,19 @@ export async function publishRelease(client: OpenVikingClient, project: OpenViki
       }
     }
   };
-  for (const [uri, body] of unique) {
+  const uniqueEntries = [...unique.entries()];
+  const missing = new Array<boolean>(uniqueEntries.length).fill(false);
+  await runBounded(uniqueEntries, ASSET_IO_CONCURRENCY, async ([uri, body], index) => {
     const existing = await existingBytes(client, uri);
-    if (existing) { if (!existing.equals(body)) throw new InputError('OPENVIKING_IMMUTABLE_CONFLICT'); continue; }
+    if (existing) {
+      if (!existing.equals(body)) throw new InputError('OPENVIKING_IMMUTABLE_CONFLICT');
+      return;
+    }
+    missing[index] = true;
+  });
+  for (let i = 0; i < uniqueEntries.length; i++) {
+    if (!missing[i]) continue;
+    const [uri, body] = uniqueEntries[i];
     if (size + body.length > 4 * 1024 * 1024) await flush();
     operations.push({ uri, mode: 'replace', if_absent: true, content_base64: body.toString('base64') }); size += body.length;
     if (size >= 4 * 1024 * 1024) await flush();
@@ -194,9 +228,10 @@ export async function publishRelease(client: OpenVikingClient, project: OpenViki
       if (!existing.equals(raw)) throw new InputError('OPENVIKING_IMMUTABLE_CONFLICT');
     }
   }
-  for (const [downloadUri, body] of [...unique, [uri, raw] as const]) {
+  const verifyItems: Array<readonly [string, Buffer]> = [...unique, [uri, raw] as const];
+  await runBounded(verifyItems, ASSET_IO_CONCURRENCY, async ([downloadUri, body]) => {
     if (!(await client.download(downloadUri)).equals(body)) throw new InputError('OPENVIKING_ASSET_HASH_MISMATCH');
-  }
+  });
   if (manifest.memory.length) await ensureDirectory(client, `${root}/releases/${release}/memory`);
   for (const memory of manifest.memory) {
     const body = bytes.get(memory.path)!;

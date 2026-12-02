@@ -7,8 +7,13 @@ import { OpenVikingClient } from '../dist/openviking/client.js';
 import { privateProjectUri } from '../dist/openviking/config.js';
 import { skillAssets } from '../dist/openviking/git.js';
 import { exportWiki, exportMemory, fileRecord } from '../dist/openviking/knowledge.js';
-import { publishRelease, sha256, stableJson } from '../dist/openviking/assets.js';
+import { publishRelease, readProjectHead, sha256, stableJson } from '../dist/openviking/assets.js';
+import { cacheRelease } from '../dist/openviking/knowledge.js';
+import { freezeKnowledge } from '../dist/openviking/frozen.js';
 import { installStatus } from '../dist/workflow-install.js';
+import { applyWikiChange, proposeWikiChange } from '../dist/wiki-change.js';
+import { draftSkillAddition } from '../dist/skill-addition.js';
+import { changeSkillVersion, replaySkillAddition, verifySkillCommit } from '../dist/skill-replay.js';
 
 export async function protocol(t) {
   const worker = new Worker(new URL('./openviking-protocol.mjs', import.meta.url));
@@ -76,6 +81,7 @@ console.log(JSON.stringify({passed, loaded: [request.entry, script].map(path => 
   mkdirSync(join(f.root, '.agent-memory'), { recursive: true });
   writeFileSync(config, JSON.stringify({ url: server.url, api_key: 'fixture-key' }));
   process.env.EVOLVE_OPENVIKING_CONFIG = config; f.env.EVOLVE_OPENVIKING_CONFIG = config;
+  f.env.EVOLVE_SKIP_CODEGRAPH_REFRESH = '1';
   f.env.FIXTURE_PROJECT_ROOT = f.root;
   const id = options.id ?? randomUUID();
   const project = { schema_version: 'evolve-openviking-project/1.0', project_id: id, account_id: 'fixture-account', user_id: 'fixture',
@@ -118,4 +124,26 @@ export function completeSample(f, session, summary = 'Deployment finished') {
   f.evolve('run', 'skill-read', run.run_id, '--session', session);
   f.finish(session, run, summary);
   return run;
+}
+export function childModel(f, server) {
+  f.env.AGENT_MEMORY_LLM_BASE_URL = server.url;
+  f.env.AGENT_MEMORY_LLM_MODEL = 'protocol-fixture';
+}
+export function approveWiki(wiki, entry, body, metadata = {}) {
+  const change = proposeWikiChange(wiki, { operation: 'create', entry, title: entry, mode: 'constraint', scope: ['project'], body, ...metadata }, ['fixture:human-approval']);
+  applyWikiChange(wiki, change.id);
+  return change;
+}
+export async function evolvedRelease(f, base, instruction = 'Require migration_approval before creating a release.') {
+  const draft = draftSkillAddition({ entry: join(f.root, f.entry), instruction, priority: 'high', sources: ['fixture:reviewed-run'] });
+  const replay = replaySkillAddition(f.root, draft, { runner: join(f.root, 'tools/replay.mjs'), scenarios: JSON.parse(readFileSync(join(f.root, 'tools/scenarios.json'))) });
+  changeSkillVersion(f.root, replay.id);
+  const cache = await cacheRelease(f.root, f.client, f.project, base.head.release_id, base.manifest);
+  const frozen = await freezeKnowledge(join(f.root, '.agent-memory', 'fixed-input'), cache, f.client, f.project, base.manifest);
+  const validation = verifySkillCommit(f.root, replay.candidate, [{ entry: f.entry, runner: 'tools/replay.mjs', scenarios: 'tools/scenarios.json' }], frozen.path);
+  const next = releaseFromProject(f, base.head.release_id);
+  next.manifest.verification = { kind: 'evolved', session_id: 'fixture', replay_ids: [replay.id], validation_id: validation.id };
+  const previous = await readProjectHead(f.client, f.project);
+  const head = await publishRelease(f.client, f.project, next.manifest, next.bytes, previous.raw);
+  return { ...next, head, replay, validation };
 }
