@@ -6,7 +6,7 @@ import { exactMemoryValues } from '../memory-evidence.js';
 import { applyWikiChange, listWikiChanges, proposeWikiSnapshot } from '../wiki-change.js';
 import { Wiki, readWikiPages } from '../wiki.js';
 import { replaceJson } from './config.js';
-import { downloadAsset, manifestBytes, sha256, stableJson, validateManifest } from './assets.js';
+import { downloadAsset, manifestBytes, runBounded, sha256, stableJson, validateManifest } from './assets.js';
 import type { OpenVikingClient } from './client.js';
 import type { AssetFile, OpenVikingProject, ProjectManifest, SharedMemory, WikiApproval } from './types.js';
 
@@ -150,10 +150,14 @@ export async function cacheRelease(root: string, client: OpenVikingClient, proje
   mkdirSync(folder, { recursive: true });
   const temporary = mkdtempSync(join(folder, '.release-'));
   try {
-    for (const file of manifest.files.filter(file => scope === 'all' ? !file.path.startsWith('memory/') : file.path.startsWith('wiki/'))) {
-      const bytes = await downloadAsset(client, project, file);
-      const path = join(temporary, 'assets', file.path);
-      mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes, { flag: 'wx' });
+    const filesToCache = manifest.files.filter(file => scope === 'all' ? !file.path.startsWith('memory/') : file.path.startsWith('wiki/'));
+    const downloaded = new Array<Buffer>(filesToCache.length);
+    await runBounded(filesToCache, 8, async (file, index) => {
+      downloaded[index] = await downloadAsset(client, project, file);
+    });
+    for (let i = 0; i < filesToCache.length; i++) {
+      const path = join(temporary, 'assets', filesToCache[i].path);
+      mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, downloaded[i], { flag: 'wx' });
     }
     const wikiRoot = join(temporary, 'wiki');
     mkdirSync(join(wikiRoot, 'wiki'), { recursive: true });

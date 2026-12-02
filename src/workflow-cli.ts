@@ -16,7 +16,7 @@ import {
 import { WorkflowStore, workflowId, type Mutation, type WorkflowStep } from './workflow-runtime.js';
 import { memoryModelSettings } from './memory-config.js';
 import { startMemoryHookWorker } from './memory-hook-jobs.js';
-import { bindWorkflowSkill, commandNames, discoverWorkflowCommands, isProjectSkillEntry, validateWorkflowSkill, workflowBlob, workflowHeader, workflowPath, workflowStrings } from './workflow-skills.js';
+import { bindWorkflowSkill, commandNames, discoverWorkflowCommands, isProjectSkillEntry, validateWorkflowSkill, workflowBlob, workflowHead, workflowHeader, workflowPath, workflowStrings } from './workflow-skills.js';
 import { wikiLookupScope } from './workflow-knowledge.js';
 import {
   bundlePackageVersion, exportPlugins, installPlugins, installSkills, installStatus, installWorkflow,
@@ -130,6 +130,7 @@ function needsWasmCodeGraph(group: string | undefined, action: string | undefine
     }
   };
   if (group === 'search') {
+    if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH === '1') return false;
     const scope = typeof values.scope === 'string' ? values.scope : (values.global ? 'global' : 'local');
     if (scope === 'global') return false;
     const from = typeof values.from === 'string' ? values.from.split(',').map(item => item.trim()) : ['all'];
@@ -138,6 +139,7 @@ function needsWasmCodeGraph(group: string | undefined, action: string | undefine
     return !ready() && !skipsAutoBuild();
   }
   if (group === 'session' && (action === 'open' || action === 'create')) {
+    if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH === '1') return false;
     return existsSync(join(root, '.git')) && !ready() && !skipsAutoBuild();
   }
   return false;
@@ -533,11 +535,12 @@ async function runWorkflowCli(argv: string[]) {
     }
     if (action === 'validate') {
       if (values.all) {
-        const commands = discoverWorkflowCommands(root);
+        const commit = workflowHead(root);
+        const commands = discoverWorkflowCommands(root, commit);
         if (!commands.length) throw new InputError('No committed Skill packages found in this project');
         const results = commands.map(command => {
           try {
-            return { command, ok: true, result: validateWorkflowSkill(root, command) };
+            return { command, ok: true, result: validateWorkflowSkill(root, command, commit) };
           } catch (error) {
             return { command, ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -631,7 +634,7 @@ async function runWorkflowCli(argv: string[]) {
         if (seed) session = existing?.openviking?.phase === 'ready'
           ? store.status(id()) : await prepareSession(root, store, id(), { ...mutation(), requestId: undefined, revision: store.status(id()).revision });
         if (fallback) session = { ...session, knowledge_backend: { configured: 'openviking', active: 'local', fallback_reason: fallback } };
-        if (existsSync(join(root, '.git'))) {
+        if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH !== '1' && existsSync(join(root, '.git'))) {
           try {
             await new CodeGraph(root).refresh();
           } catch (error) {

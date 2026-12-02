@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } f
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WorkflowStore } from '../dist/workflow-runtime.js';
 
 export const cli = fileURLToPath(new URL('../dist/workflow-cli.js', import.meta.url));
 export const memory = fileURLToPath(new URL('../dist/workflow-cli.js', import.meta.url));
@@ -35,6 +36,7 @@ function makeFixtureApi(root) {
     : '#!/bin/sh\nprintf called > "' + sentinel + '"\nexit 91\n', { mode: 0o755 });
   const env = { ...process.env, PATH: bin + (process.platform === 'win32' ? ';' : ':') + process.env.PATH,
     HOME: home, USERPROFILE: home,
+    EVOLVE_SKIP_CODEGRAPH_REFRESH: '1',
     IMPECCABLE_HOME: process.env.IMPECCABLE_HOME || join(homedir(), '.impeccable'),
     MAESTRO_REPLAY_CLI: trap, MAESTRO_HOME: join(root, 'empty-maestro-home') };
   const run = (command, args, input) => execFileSync(command, args, {
@@ -51,7 +53,12 @@ function makeFixtureApi(root) {
   const open = (session, chain, objective = session) => evolve('session', 'create', objective, '--id', session, '--actor', 'test',
     ...(chain ? ['--chain', chain] : []));
   const status = session => evolve('session', 'get', '--session', session);
-  const fence = (session, revision = status(session).revision, actor = 'test') =>
+  const readRevision = session => {
+    const store = new WorkflowStore(root);
+    try { return store.status(session).revision; }
+    finally { store.close(); }
+  };
+  const fence = (session, revision = readRevision(session), actor = 'test') =>
     ['--session', session, '--actor', actor, '--expected-orchestration-revision', String(revision)];
   const next = (session, revision, ...args) => evolve('run', 'create', ...fence(session, revision), ...args);
   const finish = (session, run, summary, additional = [], revision) => evolve('run', 'complete', run.run_id,

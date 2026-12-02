@@ -4,7 +4,7 @@ import { InputError } from '../common.js';
 import { workflowHead, workflowPath } from '../workflow-skills.js';
 import { sha256, stableJson } from './assets.js';
 import { readPolicy, readProject, validateEvolutionPolicy } from './config.js';
-import { applyAssetCommit, assertCleanIndex, createAssetCommit, gitText } from './git.js';
+import { applyAssetCommit, assertCleanIndex, createAssetCommit, gitBytes, gitText } from './git.js';
 import { fileRecord } from './knowledge.js';
 import type { EvolutionTarget } from './types.js';
 
@@ -12,19 +12,31 @@ const profilePath = '.evolve/openviking.json';
 export const defaultEvolutionPolicyPath = '.evolve/evolution.json';
 
 export function requireCommittedPolicyFiles(root: string, paths: string[]) {
-  for (const candidate of new Set(paths)) {
-    const path = workflowPath(candidate);
+  const uniquePaths = [...new Set(paths)].map(candidate => workflowPath(candidate));
+  if (!uniquePaths.length) return;
+  for (const path of uniquePaths) {
     if (!lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile()) {
       throw new InputError('OPENVIKING_POLICY_FILE_REQUIRED: ' + path);
     }
-    try {
-      if (gitText(root, ['cat-file', '-t', `HEAD:${path}`]) !== 'blob') throw new InputError('Not a Git blob');
-    } catch (cause) {
-      throw new InputError('OPENVIKING_POLICY_NOT_COMMITTED: ' + path, { cause });
+  }
+  const blobs = new Set<string>();
+  try {
+    const raw = gitBytes(root, ['ls-tree', '-z', 'HEAD', '--', ...uniquePaths]).toString('utf8');
+    for (const record of raw.split('\0').filter(Boolean)) {
+      const match = /^(?:100644|100755) blob [a-f0-9]+\t(.+)$/.exec(record);
+      if (match) blobs.add(match[1]);
     }
-    if (gitText(root, ['status', '--porcelain', '--', `:(literal)${path}`])) {
-      throw new InputError('OPENVIKING_POLICY_NOT_COMMITTED: ' + path);
-    }
+  } catch (cause) {
+    throw new InputError('OPENVIKING_POLICY_NOT_COMMITTED: ' + uniquePaths[0], { cause });
+  }
+  for (const path of uniquePaths) {
+    if (!blobs.has(path)) throw new InputError('OPENVIKING_POLICY_NOT_COMMITTED: ' + path);
+  }
+  const statusRaw = gitBytes(root, ['status', '--porcelain', '-z', '--', ...uniquePaths.map(path => `:(literal)${path}`)]).toString('utf8');
+  if (statusRaw) {
+    const dirtyEntry = statusRaw.split('\0').find(Boolean) ?? '';
+    const dirtyPath = dirtyEntry.slice(3) || uniquePaths[0];
+    throw new InputError('OPENVIKING_POLICY_NOT_COMMITTED: ' + dirtyPath);
   }
 }
 

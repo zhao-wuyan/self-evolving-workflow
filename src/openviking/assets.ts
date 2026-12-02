@@ -139,6 +139,30 @@ export async function downloadAsset(client: OpenVikingClient, project: OpenVikin
 async function existingBytes(client: OpenVikingClient, uri: string) {
   try { return await client.download(uri); } catch (error) { if (!isMissing(error)) throw error; }
 }
+export async function runBounded<T>(items: readonly T[], concurrency: number, worker: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (!items.length) return;
+  let next = 0;
+  let failed: unknown;
+  let hasFailed = false;
+  const limit = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (!hasFailed) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await worker(items[index], index);
+      } catch (error) {
+        if (!hasFailed) {
+          hasFailed = true;
+          failed = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (hasFailed) throw failed;
+}
+const ASSET_IO_CONCURRENCY = 8;
 export interface PublishProgress {
   phase: 'prepare' | 'git' | 'check' | 'upload' | 'verify' | 'finalize';
   label: string;
@@ -186,13 +210,23 @@ export async function publishRelease(client: OpenVikingClient, project: OpenViki
     uploaded += batch.length;
     onProgress?.({ phase: 'upload', label: '上传项目资产', current: uploaded, total: uploaded });
   };
+  const uniqueEntries = [...unique.entries()];
+  const missing = new Array<boolean>(uniqueEntries.length).fill(false);
   let checked = 0;
-  onProgress?.({ phase: 'check', label: '检查远端已有资产', current: 0, total: unique.size });
-  for (const [uri, body] of unique) {
+  onProgress?.({ phase: 'check', label: '检查远端已有资产', current: 0, total: uniqueEntries.length });
+  await runBounded(uniqueEntries, ASSET_IO_CONCURRENCY, async ([uri, body], index) => {
     const existing = await existingBytes(client, uri);
     checked++;
-    onProgress?.({ phase: 'check', label: '检查远端已有资产', current: checked, total: unique.size });
-    if (existing) { if (!existing.equals(body)) throw new InputError('OPENVIKING_IMMUTABLE_CONFLICT'); continue; }
+    onProgress?.({ phase: 'check', label: '检查远端已有资产', current: checked, total: uniqueEntries.length });
+    if (existing) {
+      if (!existing.equals(body)) throw new InputError('OPENVIKING_IMMUTABLE_CONFLICT');
+      return;
+    }
+    missing[index] = true;
+  });
+  for (let i = 0; i < uniqueEntries.length; i++) {
+    if (!missing[i]) continue;
+    const [uri, body] = uniqueEntries[i];
     if (size + body.length > 4 * 1024 * 1024) await flush();
     operations.push({ uri, mode: 'replace', if_absent: true, content_base64: body.toString('base64') }); size += body.length;
     if (size >= 4 * 1024 * 1024) await flush();
@@ -213,11 +247,11 @@ export async function publishRelease(client: OpenVikingClient, project: OpenViki
   const verifyItems: Array<readonly [string, Buffer]> = [...unique, [uri, raw] as const];
   let verified = 0;
   onProgress?.({ phase: 'verify', label: '校验远端资产', current: 0, total: verifyItems.length });
-  for (const [downloadUri, body] of verifyItems) {
+  await runBounded(verifyItems, ASSET_IO_CONCURRENCY, async ([downloadUri, body]) => {
     if (!(await client.download(downloadUri)).equals(body)) throw new InputError('OPENVIKING_ASSET_HASH_MISMATCH');
     verified++;
     onProgress?.({ phase: 'verify', label: '校验远端资产', current: verified, total: verifyItems.length });
-  }
+  });
   if (manifest.memory.length) await ensureDirectory(client, `${root}/releases/${release}/memory`);
   for (const memory of manifest.memory) {
     const body = bytes.get(memory.path)!;

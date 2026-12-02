@@ -186,6 +186,41 @@ export function findProjectSkillAsset(files: readonly { path: string }[], packag
   return undefined;
 }
 
+function readPackageTree(root: string, treeOid: string): Map<string, { type: string; object: string }> {
+  const raw = git(root, 'ls-tree', '-r', '-z', treeOid).toString('utf8');
+  const members = new Map<string, { type: string; object: string }>();
+  for (const record of raw.split('\0').filter(Boolean)) {
+    const match = /^(100644|100755|040000) (blob|tree) ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/.exec(record);
+    if (match) members.set(match[4], { type: match[2], object: match[3] });
+  }
+  return members;
+}
+
+function readBlobsBatch(root: string, oids: string[]): Map<string, Buffer> {
+  const unique = [...new Set(oids)];
+  const map = new Map<string, Buffer>();
+  if (!unique.length) return map;
+  const raw = execFileSync('git', ['cat-file', '--batch'], {
+    cwd: root, input: unique.join('\n') + '\n', windowsHide: true,
+    maxBuffer: 128 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let offset = 0;
+  for (const oid of unique) {
+    const nl = raw.indexOf(0x0a, offset);
+    if (nl < 0) throw new InputError('Git could not read workflow blob: ' + oid);
+    const header = raw.subarray(offset, nl).toString('utf8');
+    const match = /^[a-f0-9]+ blob (\d+)$/.exec(header);
+    if (!match) throw new InputError('Workflow object is not a regular blob: ' + header);
+    const size = Number(match[1]);
+    const start = nl + 1;
+    const end = start + size;
+    if (end > raw.length) throw new InputError('Git workflow blob output truncated: ' + oid);
+    map.set(oid, Buffer.from(raw.subarray(start, end)));
+    offset = end + 1;
+  }
+  return map;
+}
+
 export function findWorkflowPackageTree(
   root: string,
   commit: string,
@@ -196,9 +231,17 @@ export function findWorkflowPackageTree(
   const suffix = isStep
     ? (legacy ? 'maestro/steps/' : 'ew-orchestrate/steps/') + packageName
     : packageName;
-  for (const skillRoot of projectSkillRoots) {
-    const packagePath = `${skillRoot}/${suffix}`;
-    const tree = findTreeMember(root, commit, packagePath);
+  const candidates = projectSkillRoots.map(skillRoot => workflowPath(`${skillRoot}/${suffix}`));
+  const raw = git(root, 'ls-tree', '-z', commit, '--', ...candidates).toString('utf8');
+  if (!raw) return undefined;
+  const found = new Map<string, { type: string; object: string }>();
+  for (const record of raw.split('\0').filter(Boolean)) {
+    const match = /^(100644|100755|040000) (blob|tree) ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/.exec(record);
+    if (!match) throw new InputError('Workflow path is unavailable or is not a regular entry: ' + record);
+    found.set(match[4], { type: match[2], object: match[3] });
+  }
+  for (const packagePath of candidates) {
+    const tree = found.get(packagePath);
     if (tree?.type === 'tree') return { packagePath, tree };
   }
   return undefined;
@@ -215,7 +258,16 @@ function parseProfileTags(value: unknown): string[] | undefined {
   return undefined;
 }
 
-export function bindWorkflowSkill(root: string, command: string, commit = workflowHead(root)): WorkflowSkill {
+interface BoundSkillContext {
+  skill: WorkflowSkill;
+  entryText: string;
+  header: Record<string, unknown>;
+  modeHeader?: Record<string, unknown>;
+  treeMembers: Map<string, { type: string; object: string }>;
+  blobCache: Map<string, Buffer>;
+}
+
+function bindWorkflowSkillInternal(root: string, command: string, commit: string): BoundSkillContext {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(command) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) {
     throw new InputError('Invalid Skill command or Git commit');
   }
@@ -234,11 +286,28 @@ export function bindWorkflowSkill(root: string, command: string, commit = workfl
   }
   const { packagePath, tree } = matched;
   const entry = 'SKILL.md';
-  const header = workflowHeader(workflowBlob(root, commit, packagePath + '/' + entry).toString('utf8'));
+  const treeMembers = readPackageTree(root, tree.object);
+  const requireBlobOid = (relPath: string): string => {
+    const normalized = workflowPath(relPath);
+    const member = treeMembers.get(normalized);
+    if (!member) {
+      // 回退到精确路径检查，确保非法条目（如符号链接）抛出一致错误。
+      const exact = treeMember(root, commit, packagePath + '/' + normalized);
+      if (exact.type !== 'blob') throw new InputError('Expected a regular workflow file: ' + packagePath + '/' + normalized);
+      return exact.object;
+    }
+    if (member.type !== 'blob') throw new InputError('Expected a regular workflow file: ' + packagePath + '/' + normalized);
+    return member.object;
+  };
+  const preparation = mode ? 'references/prepare/odyssey-' + mode + '.md' : undefined;
+  const entryOid = requireBlobOid(entry);
+  const prepOid = preparation ? requireBlobOid(preparation) : undefined;
+  const blobCache = readBlobsBatch(root, prepOid ? [entryOid, prepOid] : [entryOid]);
+  const entryText = blobCache.get(entryOid)!.toString('utf8');
+  const header = workflowHeader(entryText);
   const skillId = requireText(header.name, 'Skill name');
   if (workflowName(skillId) !== expectedId) throw new InputError('Skill name does not match ' + name);
-  const preparation = mode ? 'references/prepare/odyssey-' + mode + '.md' : undefined;
-  const modeHeader = preparation ? workflowHeader(workflowBlob(root, commit, packagePath + '/' + preparation).toString('utf8')) : undefined;
+  const modeHeader = prepOid ? workflowHeader(blobCache.get(prepOid)!.toString('utf8')) : undefined;
   const contract = workflowRecord(modeHeader?.contract ?? header.contract ?? {}, 'Skill contract');
   const links = preparation ? [preparation, ...workflowStrings(modeHeader?.required_links ?? [], 'required_links')]
     : workflowStrings(header.required_links ?? [], 'required_links');
@@ -267,8 +336,19 @@ export function bindWorkflowSkill(root: string, command: string, commit = workfl
     ...(rawCategories?.length ? { wiki_categories: rawCategories } : {}),
     ...(searchProfile ? { search_profile: searchProfile } : {}),
   };
-  for (const link of links) readWorkflowLink(root, skill, entry, link);
-  return skill;
+  if (links.length) {
+    const declared = new Set([...entryText.matchAll(/\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)/g)]
+      .map(match => match[1].replace(/^<|>$/g, '')));
+    for (const link of links) {
+      if (!declared.has(link)) throw new InputError('Select a declared Markdown link from ' + entry);
+      requireBlobOid(linkPath(entry, link));
+    }
+  }
+  return { skill, entryText, header, modeHeader, treeMembers, blobCache };
+}
+
+export function bindWorkflowSkill(root: string, command: string, commit = workflowHead(root)): WorkflowSkill {
+  return bindWorkflowSkillInternal(root, command, commit).skill;
 }
 
 function headingSlug(text: string): string {
@@ -307,11 +387,12 @@ function resolvePackageMarkdownLink(
 
 export function discoverWorkflowCommands(root: string, commit = workflowHead(root)): string[] {
   const discovered = new Set<string>();
-  for (const skillRoot of projectSkillRoots) {
-    const raw = git(root, 'ls-tree', '-r', '--name-only', '-z', commit, '--', skillRoot).toString('utf8');
-    if (!raw) continue;
+  const raw = git(root, 'ls-tree', '-r', '--name-only', '-z', commit, '--', ...projectSkillRoots).toString('utf8');
+  if (raw) {
     for (const file of raw.split('\0')) {
       if (!file.endsWith('/SKILL.md')) continue;
+      const skillRoot = projectSkillRoots.find(candidate => file.startsWith(candidate + '/'));
+      if (!skillRoot) continue;
       const rel = file.slice(skillRoot.length + 1, -'/SKILL.md'.length);
       if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(rel)) {
         discovered.add(rel);
@@ -328,9 +409,9 @@ export function discoverWorkflowCommands(root: string, commit = workflowHead(roo
 }
 
 export function validateWorkflowSkill(root: string, command: string, commit = workflowHead(root)) {
-  let skill: WorkflowSkill;
+  let bound: BoundSkillContext;
   try {
-    skill = bindWorkflowSkill(root, command, commit);
+    bound = bindWorkflowSkillInternal(root, command, commit);
   } catch (error) {
     const normalized = workflowName(command);
     if (error instanceof InputError && /Workflow package is unavailable/.test(error.message)) {
@@ -344,15 +425,11 @@ export function validateWorkflowSkill(root: string, command: string, commit = wo
     }
     throw error;
   }
-  const entryText = workflowBlob(root, commit, `${skill.package_path}/${skill.entry}`).toString('utf8');
-  const header = workflowHeader(entryText);
+  const { skill, entryText, header, modeHeader, treeMembers, blobCache } = bound;
   const description = requireText(header.description, 'Skill description');
   if (header['session-mode'] !== undefined && header['session-mode'] !== 'none' && header['session-mode'] !== 'run') {
     throw new InputError(`Invalid session-mode in ${skill.skill_id}: ${String(header['session-mode'])}`);
   }
-  const mode = odyssey.get(workflowName(command));
-  const prepPath = mode ? `references/prepare/odyssey-${mode}.md` : undefined;
-  const modeHeader = prepPath ? workflowHeader(workflowBlob(root, commit, `${skill.package_path}/${prepPath}`).toString('utf8')) : undefined;
   if (header['session-mode'] === 'run' && !(modeHeader?.contract ?? header.contract)) {
     throw new InputError(`Stateful Skill (session-mode: run) requires a contract: ${skill.skill_id}`);
   }
@@ -366,31 +443,49 @@ export function validateWorkflowSkill(root: string, command: string, commit = wo
   const rawLinks = Array.isArray(modeHeader?.required_links ?? header.required_links)
     ? (modeHeader?.required_links ?? header.required_links) as unknown[]
     : [];
-  for (const item of rawLinks) {
-    if (typeof item !== 'string') continue;
-    const { path, fragment } = resolvePackageMarkdownLink(root, skill, skill.entry, item);
-    if (fragment) {
-      const target = readWorkflowMarkdown(root, skill, path);
-      if (!hasHeadingFragment(target.markdown, fragment)) {
-        throw new InputError(`Missing Markdown heading #${fragment} in ${path}`);
-      }
+  const resolvedLinks: Array<{ path: string; fragment?: string; oid: string }> = [];
+  const checkDestination = (dest: string) => {
+    const hashIdx = dest.indexOf('#');
+    const rawPath = hashIdx >= 0 ? dest.slice(0, hashIdx) : dest;
+    const fragment = hashIdx >= 0 ? dest.slice(hashIdx + 1) : undefined;
+    const path = linkPath(skill.entry, rawPath);
+    const member = treeMembers.get(path);
+    if (!member) {
+      const exact = treeMember(root, commit, `${skill.package_path}/${path}`);
+      if (exact.type !== 'blob') throw new InputError(`Expected a regular workflow file: ${skill.package_path}/${path}`);
+      resolvedLinks.push({ path, fragment, oid: exact.object });
+      return;
     }
+    if (member.type !== 'blob') throw new InputError(`Expected a regular workflow file: ${skill.package_path}/${path}`);
+    resolvedLinks.push({ path, fragment, oid: member.object });
+  };
+  for (const item of rawLinks) {
+    if (typeof item === 'string') checkDestination(item);
   }
   for (const match of entryText.matchAll(/\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)/g)) {
     const dest = match[1].replace(/^<|>$/g, '');
     if (!dest || dest.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(dest)) continue;
-    const { path, fragment } = resolvePackageMarkdownLink(root, skill, skill.entry, dest);
+    checkDestination(dest);
+  }
+  const openaiMember = treeMembers.get('agents/openai.yaml');
+  const oidsToFetch = [
+    ...resolvedLinks.filter(item => item.fragment && !blobCache.has(item.oid)).map(item => item.oid),
+    ...(openaiMember?.type === 'blob' && !blobCache.has(openaiMember.object) ? [openaiMember.object] : []),
+  ];
+  if (oidsToFetch.length) {
+    for (const [oid, buf] of readBlobsBatch(root, oidsToFetch)) blobCache.set(oid, buf);
+  }
+  for (const { path, fragment, oid } of resolvedLinks) {
     if (fragment) {
-      const target = readWorkflowMarkdown(root, skill, path);
-      if (!hasHeadingFragment(target.markdown, fragment)) {
+      const markdown = blobCache.get(oid)!.toString('utf8');
+      if (!hasHeadingFragment(markdown, fragment)) {
         throw new InputError(`Missing Markdown heading #${fragment} in ${path}`);
       }
     }
   }
   // 校验宿主调用对等性（disable-model-invocation 与 agents/openai.yaml）。
-  const openaiTree = findTreeMember(root, commit, `${skill.package_path}/agents/openai.yaml`);
-  if (openaiTree?.type === 'blob') {
-    const openaiDoc = parseDocument(workflowBlob(root, commit, `${skill.package_path}/agents/openai.yaml`).toString('utf8'), {
+  if (openaiMember?.type === 'blob') {
+    const openaiDoc = parseDocument(blobCache.get(openaiMember.object)!.toString('utf8'), {
       strict: true, uniqueKeys: true,
     });
     if (openaiDoc.errors.length) {

@@ -108,8 +108,15 @@ test('All shipped step and mode contracts resolve in the installed Git packages'
     assert.equal(names.length, 25);
     assert.equal(names.filter(name => name.startsWith('ew-')).length, 25);
     assert.ok(names.includes('ew-odyssey-arch'));
+    const single = f.evolve('skill', 'validate', 'ew-odyssey-arch');
+    assert.equal(single.skill_id, 'ew-odyssey');
+    const allValidated = f.evolve('skill', 'validate', '--all');
+    assert.equal(allValidated.failed, 0);
+    const byCommand = new Map(allValidated.results.map(item => [item.command, item]));
     for (const name of names) {
-      const binding = f.evolve('skill', 'validate', name);
+      const entry = byCommand.get(name);
+      assert.ok(entry?.ok, `expected ${name} to pass validation`);
+      const binding = entry.result;
       assert.match(binding.commit, /^[0-9a-f]{40}$/);
       assert.equal(binding.entry, 'SKILL.md');
       if (name.startsWith('ew-odyssey-')) {

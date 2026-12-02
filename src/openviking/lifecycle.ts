@@ -13,9 +13,9 @@ import { bindWorkflowSkill, findProjectSkillAsset, isProjectSkillPath, projectSk
 import { Wiki, readWikiPages } from '../wiki.js';
 import { readPolicy, readProject, privateProjectUri, projectFile, replaceJson } from './config.js';
 import { ensureDirectory, isMissing, OpenVikingClient, OpenVikingError } from './client.js';
-import { downloadAsset, loadRelease, manifestBytes, publishRelease, readProjectHead, releaseIsAncestor, sha256, stableJson, type ProgressReporter } from './assets.js';
+import { assetPath, downloadAsset, loadRelease, manifestBytes, publishRelease, readProjectHead, releaseIsAncestor, sha256, stableJson, type ProgressReporter } from './assets.js';
 import { acknowledgeKnowledge, cacheRelease, exportMemory, exportWiki, fileRecord, sourceWikiHashes, type WikiPublicationChanges, type MemorySelection } from './knowledge.js';
-import { applyAssetCommit, assertCleanIndex, assertManagedClean, createAssetCommit, gitBytes, gitText, skillAssets } from './git.js';
+import { applyAssetCommit, applyMaterializedAssetCommit, assertCleanIndex, assertManagedClean, createAssetCommit, gitBytes, gitText, skillAssets } from './git.js';
 import { freezeKnowledge, frozenKnowledgeHash } from './frozen.js';
 import { frozenScenarioTarget, prepareEvolutionScenarios, type FrozenScenarios } from './evolution-scenarios.js';
 import { mergeProjectAssets } from './merge.js';
@@ -69,23 +69,27 @@ const targetToSkillRoot: Readonly<Record<OpenVikingSkillTarget, ProjectSkillRoot
 };
 
 function recoverableInstalledSkills(root: string) {
-  return installStatus(root).targets.flatMap(target => target.skills.flatMap(skill => {
+  const candidates = installStatus(root).targets.flatMap(target => target.skills.flatMap(skill => {
     if (skill.status !== 'up_to_date') return [];
     const abs = join(target.skills_dir, skill.name);
     if (lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
     const path = relative(root, abs).split('\\').join('/');
-    if (!isProjectSkillPath(path + '/') || gitText(root, ['ls-files', '--', path + '/'])) return [];
-    return [path];
-  })).sort();
+    return isProjectSkillPath(path + '/') ? [path] : [];
+  }));
+  if (!candidates.length) return [];
+  const tracked = gitText(root, ['ls-files', '-z', '--', ...candidates.map(path => path + '/')]).split('\0').filter(Boolean);
+  return candidates.filter(path => !tracked.some(file => file.startsWith(path + '/'))).sort();
 }
 
 function recoverableInstalledAgents(root: string) {
-  return installStatus(root, { scope: 'project', host: 'evolve' }).targets.flatMap(target => target.agents.flatMap(agent => {
+  const candidates = installStatus(root, { scope: 'project', host: 'evolve' }).targets.flatMap(target => target.agents.flatMap(agent => {
     if (agent.status !== 'up_to_date') return [];
     const path = relative(root, join(target.agents_dir, `${agent.name}.md`)).split('\\').join('/');
-    if (!path.startsWith('.evolve/agents/') || gitText(root, ['ls-files', '--', path])) return [];
-    return [path];
-  })).sort();
+    return path.startsWith('.evolve/agents/') ? [path] : [];
+  }));
+  if (!candidates.length) return [];
+  const tracked = new Set(gitText(root, ['ls-files', '-z', '--', '.evolve/agents/']).split('\0').filter(Boolean));
+  return candidates.filter(path => !tracked.has(path)).sort();
 }
 
 function workflowSkillRootsIn(root: string, commit: string, recovered: readonly string[]): ProjectSkillRoot[] {
@@ -97,7 +101,10 @@ function workflowSkillRootsIn(root: string, commit: string, recovered: readonly 
     const pkg = path.slice(skillRoot.length + 1).split('/')[0];
     if (pkg && shipped.has(pkg)) found.add(skillRoot);
   };
-  for (const file of skillAssets(root, commit).files) collect(file.path);
+  const roots = projectSkillRoots.map(skillRoot => skillRoot + '/');
+  for (const path of gitBytes(root, ['ls-tree', '-r', '--name-only', '-z', commit, '--', ...roots]).toString('utf8').split('\0').filter(Boolean)) {
+    collect(path);
+  }
   for (const path of recovered) collect(path + '/');
   return projectSkillRoots.filter(skillRoot => found.has(skillRoot));
 }
@@ -216,8 +223,11 @@ export async function initializeProject(root: string, policyPath?: string, proje
         ...recoveredAgents,
         ...installed.agents.installed.map(name => `.evolve/agents/${name}.md`),
       ])].sort();
+      const trackedAgents = agentFiles.length
+        ? new Set(gitText(root, ['ls-files', '-z', '--', '.evolve/agents/']).split('\0').filter(Boolean))
+        : new Set<string>();
       for (const file of agentFiles) {
-        if (bodies.has(file) || gitText(root, ['ls-files', '--', file])) continue;
+        if (bodies.has(file) || trackedAgents.has(file)) continue;
         const abs = join(root, file);
         const info = lstatSync(abs, { throwIfNoEntry: false });
         if (!info?.isFile()) throw new InputError('OPENVIKING_UNSUPPORTED_GIT_MODE');
@@ -234,16 +244,38 @@ export async function initializeProject(root: string, policyPath?: string, proje
     }
     onProgress?.({ phase: 'git', label: `建立本地 Git 资产基线（${added.length} 个文件）` });
     const commit = createAssetCommit(root, base, added, bodies, [], 'chore: 建立 OpenViking 项目资产基线');
-    // 新安装包属于本次操作；仅移除逐字节未变的临时副本，让 Git 安全地创建跟踪文件。
+    // 校验磁盘上的新安装包逐字节未变，仅补充写出尚未落盘的配置文件并直接同步 HEAD/索引。
     for (const file of added.filter(file => isProjectSkillPath(file.path) || file.path.startsWith('.evolve/agents/'))) {
       if (!readFileSync(join(root, file.path)).equals(bodies.get(file.path)!)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
-      rmSync(join(root, file.path));
     }
-    if (createPolicy && lstatSync(join(root, defaultEvolutionPolicyPath), { throwIfNoEntry: false })) {
-      throw new InputError('OPENVIKING_LOCAL_CHANGED: ' + defaultEvolutionPolicyPath);
+    const generatedPaths = ['.evolve/openviking.json', ...(createPolicy ? [defaultEvolutionPolicyPath] : [])];
+    const writtenGenerated: string[] = [];
+    try {
+      for (const relPath of generatedPaths) {
+        const abs = join(root, relPath);
+        if (lstatSync(abs, { throwIfNoEntry: false })) throw new InputError('OPENVIKING_LOCAL_CHANGED: ' + relPath);
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, bodies.get(relPath)!, { flag: 'wx' });
+        writtenGenerated.push(abs);
+      }
+      applyMaterializedAssetCommit(root, base, commit, 'chore: 建立 OpenViking 项目资产基线');
+    } catch (error) {
+      for (const abs of writtenGenerated) rmSync(abs, { force: true });
+      throw error;
     }
-    applyAssetCommit(root, base, commit);
-    const skills = skillAssets(root, commit);
+    const baseSkills = skillAssets(root, base);
+    const skillMap = new Map(baseSkills.files.map(file => [file.path, file]));
+    const skillBytes = new Map(baseSkills.bytes);
+    for (const file of added) {
+      if (!isProjectSkillPath(file.path)) continue;
+      assetPath(file.path);
+      skillMap.set(file.path, file);
+      skillBytes.set(file.path, bodies.get(file.path)!);
+    }
+    const skills = {
+      files: [...skillMap.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+      bytes: skillBytes,
+    };
     for (const [path, body] of [...wiki.bodies, ...memory.bodies]) skills.bytes.set(path, body);
     const manifest: ProjectManifest = {
       schema_version: 'evolve-project-release/1.0', project_id: id, account_id: project.account_id, user_id: project.user_id,
@@ -325,7 +357,8 @@ export async function prepareSession(root: string, store: WorkflowStore, id: str
   const folder = join(root, '.agent-memory', 'openviking', 'jobs', id);
   return locked(folder, async () => {
     const path = join(folder, 'prepare.json');
-    const job: PrepareJob = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8'))
+    const existed = existsSync(path);
+    const job: PrepareJob = existed ? JSON.parse(readFileSync(path, 'utf8'))
       : { base: workflowHead(root), release_id: assets.release_id, initial_wiki: sourceWikiHashes(root) };
     if (job.release_id !== assets.release_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
     saveJob(path, job);
@@ -337,15 +370,17 @@ export async function prepareSession(root: string, store: WorkflowStore, id: str
     const materializedPath = join(root, '.agent-memory', 'openviking', 'materialized.json');
     const previous: AssetFile[] | undefined = existsSync(materializedPath) ? JSON.parse(readFileSync(materializedPath, 'utf8')).files : undefined;
     const bytes = new Map(managed.map(file => [file.path, readFileSync(join(cache, 'assets', file.path))]));
+    let verifiedClean = false;
     if (!job.skill_commit) {
       assertManagedClean(root);
-      if (workflowHead(root) !== job.base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
+      verifiedClean = true;
+      if (existed && workflowHead(root) !== job.base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
       const removed = await checkLocalAssetBaseline(root, job.base, manifest, previous, client, project);
       job.skill_commit = createAssetCommit(root, job.base, managed, bytes, removed, 'chore: 同步 OpenViking 项目资产 ' + assets.release_id.slice(0, 12));
       saveJob(path, job);
     }
     for (const step of session.steps) if (step.command) bindWorkflowSkill(root, step.command, job.skill_commit);
-    applyAssetCommit(root, job.base, job.skill_commit);
+    applyAssetCommit(root, job.base, job.skill_commit, { verifiedClean });
     const bound = store.bindAssets(id, { release_id: assets.release_id, manifest_sha256: assets.manifest_sha256, skill_commit: job.skill_commit }, change);
     saveJob(materializedPath, { release_id: assets.release_id, files: managed });
     return bound;
@@ -573,7 +608,7 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
           throw new InputError('OPENVIKING_LOCAL_ADVANCED');
         }
         assertManagedClean(root);
-        applyAssetCommit(root, localHead, job.candidate_commit!);
+        applyAssetCommit(root, localHead, job.candidate_commit!, { verifiedClean: true });
         try {
           const head = await publishRelease(client, project, manifest, bytes, latest.raw);
           job.published_release = sha256(manifestBytes(manifest)); saveJob(path, job);
