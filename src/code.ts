@@ -752,6 +752,10 @@ export class CodeGraph {
         graph?.close();
       }
     } else if (!incompleteMarker) {
+      if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH === '1') {
+        if (mode === 'refresh') return undefined as T;
+        throw new CodeIndexDeferredError('CodeGraph auto-refresh disabled via EVOLVE_SKIP_CODEGRAPH_REFRESH');
+      }
       const deferReason = this.autoRefreshDeferralReason({ includeWorkspaceFiles: true });
       if (deferReason !== null) {
         const message = `[evolve:code] Skipping auto-refresh (${deferReason}); run "evolve code build" to initialize.`;
