@@ -1,6 +1,6 @@
 # Self-Evolving Workflow
 
-**Activation guard**: This section applies only when the `evolve` CLI (`evolve --version`) or host-bundled Evolve plugin tools (such as `evolve_workflow`) are available in the current environment. If neither is available, skip this entire section silently without reporting an error or asking the user to install it.
+**Activation guard**: This section applies only when the `evolve` CLI (`evolve --version`) is available in the current environment (including when skills are loaded via a host plugin). If `evolve` is unavailable, skip this entire section silently without reporting an error or asking the user to install it.
 
 Use the relevant package in `skills/` for project orchestration; commit project-scoped Skill packages so Runs can bind a Git revision. Use `evolve skill workflows show session-run` for Run control and `evolve skill workflows show agent-usage` for delegation.
 

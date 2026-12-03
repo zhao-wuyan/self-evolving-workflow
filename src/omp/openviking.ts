@@ -1,18 +1,19 @@
 import { realpathSync } from 'node:fs';
-import { InputError } from './common.js';
-import type { OmpCommandContext } from './omp-contract.js';
-import { loadRelease, readProjectHead, type PublishProgress } from './openviking/assets.js';
-import { isUnavailable, OpenVikingClient, OpenVikingError } from './openviking/client.js';
-import { connectionConfig, readPolicy, readProject } from './openviking/config.js';
-import { experienceCommand } from './openviking/experience.js';
-import { readExperienceProfile } from './openviking/experience-candidates.js';
-import { gitText } from './openviking/git.js';
-import { initializeProject } from './openviking/lifecycle.js';
-import { defaultEvolutionPolicyPath } from './openviking/policy.js';
+import { InputError } from '../common.js';
+import { normalizeExistingPathForCompare } from '../install/link-git.js';
+import type { OmpCommandContext } from './contract.js';
+import { loadRelease, readProjectHead, type PublishProgress } from '../openviking/assets.js';
+import { isUnavailable, OpenVikingClient, OpenVikingError } from '../openviking/client.js';
+import { connectionConfig, readPolicy, readProject } from '../openviking/config.js';
+import { experienceCommand } from '../openviking/experience.js';
+import { readExperienceProfile } from '../openviking/experience-candidates.js';
+import { gitText } from '../openviking/git.js';
+import { initializeProject } from '../openviking/lifecycle.js';
+import { defaultEvolutionPolicyPath } from '../openviking/policy.js';
 import {
   chooseSkillTarget, hasTrackedEvolveSkills, migrateSkillDirectory, runLocalInitPostSteps,
-} from './omp-init.js';
-import { workflowHead, workflowPath } from './workflow-skills.js';
+} from './init.js';
+import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init openviking';
 const progressKey = 'evolve-openviking';
@@ -116,12 +117,17 @@ function formatStatus(sections: Array<{ title: string; items: string[] }>, foote
   return ['OpenViking 状态', '', ...blocks].join('\n\n');
 }
 
+function includesRoot(roots: readonly string[] | undefined, root: string): boolean {
+  const target = normalizeExistingPathForCompare(root);
+  return Boolean(roots?.some(item => normalizeExistingPathForCompare(item) === target));
+}
+
 async function handleStatus(root: string, ctx: OmpCommandContext) {
   const project = readProject(root);
   const profile = readExperienceProfile();
   const experienceLine = !profile
     ? '个人经验库未配置（未开启采集）'
-    : profile.roots.includes(root)
+    : includesRoot(profile.roots, root)
       ? '当前仓库已开启采集'
       : '当前仓库未开启采集';
 
@@ -182,7 +188,7 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
     const client = new OpenVikingClient();
     const { head } = await readProjectHead(client, project);
     const manifest = await loadRelease(client, project, head.release_id);
-    const nextHint = !profile?.roots.includes(root)
+    const nextHint = !includesRoot(profile?.roots, root)
       ? '提示：当前仓库尚未开启个人经验采集，可运行 /evolve-experience enable 开启。'
       : undefined;
     ctx.ui.notify(formatStatus([
@@ -237,7 +243,7 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
 
 async function maybeEnableExperience(root: string, ctx: OmpCommandContext) {
   const profile = readExperienceProfile();
-  if (profile?.roots.includes(root)) return '已开启';
+  if (includesRoot(profile?.roots, root)) return '已开启';
   const confirmed = await ctx.ui.confirm(
     '顺手开启当前仓库的个人经验采集？',
     [
@@ -271,7 +277,9 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext):
     }
     const match = /^(?:init(?:\s+(.+))?)?$/.exec(input);
     if (!match || match[1]?.startsWith('--')) throw new InputError(usage);
-    if (realpathSync(gitText(root, ['rev-parse', '--show-toplevel'])) !== root) throw new InputError('请从项目 Git 根目录运行此命令');
+    if (normalizeExistingPathForCompare(gitText(root, ['rev-parse', '--show-toplevel'])) !== normalizeExistingPathForCompare(root)) {
+      throw new InputError('请从项目 Git 根目录运行此命令');
+    }
     const base = workflowHead(root);
     const existing = readProject(root);
     const specified = match[1]?.replace(/^("|')(.*)\1$/, '$2');

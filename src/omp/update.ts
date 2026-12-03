@@ -1,16 +1,19 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { InputError } from './common.js';
-import type { OmpCommandContext } from './omp-contract.js';
-import { gitText } from './openviking/git.js';
+import { InputError } from '../common.js';
+import type { OmpCommandContext } from './contract.js';
+import { gitText } from '../openviking/git.js';
 import {
   installHosts, installStatus, pluginStatus, updateWorkflow,
-  type SkillInstallStatus,
-} from './workflow-install.js';
-import { hasManagedLinksInHost, isManagedLinkContainer, type LinkHost } from './workflow-link.js';
+  type ProjectInstallHost, type SkillInstallStatus,
+} from '../workflow-install.js';
+import { hasEvolveAgentFiles } from '../install/agents.js';
+import { normalizePathForCompare } from '../install/link-git.js';
+import { hasManagedLinksInHost, isManagedLinkContainer, type LinkHost } from '../install/links.js';
+import { hasEvolveSkillFiles } from '../install/targets.js';
 
-const bundledSkillsSource = resolve(fileURLToPath(new URL('../skills', import.meta.url)));
+const bundledSkillsSource = normalizePathForCompare(fileURLToPath(new URL('../../skills', import.meta.url)));
 
 const usage = '/evolve-init update [evolve|agy|omp|claude|codex|all] [--force]';
 const allowedHosts = new Set<string>(['evolve', ...installHosts, 'all']);
@@ -81,16 +84,15 @@ function isSymlink(path: string): boolean {
 
 function isLinkedHostTarget(
   root: string,
-  target: { host?: string; skills_dir: string; agents_dir: string },
+  target: { host?: ProjectInstallHost | null; skills_dir: string; agents_dir: string },
 ): boolean {
-  if (isSymlink(target.skills_dir) || isSymlink(target.agents_dir)) return true;
-  if (isManagedLinkContainer(target.skills_dir, root, 'skills') || isManagedLinkContainer(target.agents_dir, root, 'agents')) {
-    return true;
-  }
-  if (target.host && target.host !== 'evolve') {
-    return hasManagedLinksInHost(root, target.host as LinkHost);
-  }
-  return false;
+  const hasSymlink = isSymlink(target.skills_dir) || isSymlink(target.agents_dir);
+  const hasContainer = isManagedLinkContainer(target.skills_dir, root, 'skills')
+    || isManagedLinkContainer(target.agents_dir, root, 'agents');
+  const hasHostLinks = Boolean(target.host && target.host !== 'evolve' && hasManagedLinksInHost(root, target.host as LinkHost));
+  if (!hasSymlink && !hasContainer && !hasHostLinks) return false;
+  return !hasEvolveSkillFiles(target.skills_dir, root)
+    && !hasEvolveAgentFiles(target.agents_dir, target.host ?? undefined, root);
 }
 
 export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Promise<void> {
@@ -108,14 +110,14 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
   const status = installStatus(root, { scope: 'project', ...(parsed.host ? { host: parsed.host } : {}) });
   const symlinkedTargets = status.targets.filter(target => isLinkedHostTarget(root, target));
   const installedSkillTargets = status.targets.filter(target =>
-    resolve(target.skills_dir) !== bundledSkillsSource
+    normalizePathForCompare(target.skills_dir) !== bundledSkillsSource
     && !isLinkedHostTarget(root, target)
-    && (target.manifest_recorded || target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
+    && (target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
   );
   const plugins = pluginStatus(root, { scope: 'project' });
   const hostFilter = parsed.host && parsed.host !== 'all' ? new Set(parsed.host.split(',')) : undefined;
   const installedPluginTargets = plugins.targets.filter(target =>
-    (target.on_disk || target.manifest_recorded) && (!hostFilter || hostFilter.has(target.host)),
+    target.on_disk && (!hostFilter || hostFilter.has(target.host)),
   );
 
   if (!installedSkillTargets.length && !installedPluginTargets.length) {

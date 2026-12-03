@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { InputError } from './common.js';
-import type { OmpCommandContext } from './omp-contract.js';
-import { migrateLegacyWiki } from './wiki-migration.js';
-import { Wiki } from './wiki.js';
+import { InputError } from '../common.js';
+import type { OmpCommandContext } from './contract.js';
+import { migrateLegacyWiki } from '../wiki-migration.js';
+import { Wiki } from '../wiki.js';
 
 const usage = '/evolve-init migrate [--knowhow-only] [旧项目目录]';
 const knowhowFlag = /^--knowhow-only(?:\s+|$)/;

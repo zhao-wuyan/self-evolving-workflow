@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
-import { InputError, requireText } from './common.js';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { InputError, RM_RETRY_OPTIONS, requireText } from './common.js';
 import {
   draftSkillAddition, draftSkillRetirement, learningDocument, learningIndex,
   type SkillAddition, type SkillRetirement,
@@ -71,8 +71,24 @@ function gitSucceeds(root: string, args: string[]) {
   }
 }
 
+function canonicalPath(path: string): string {
+  let current = resolve(path);
+  const trailing: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync.native(current);
+      return trailing.length ? join(real, ...trailing.reverse()) : real;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolve(path);
+      trailing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 function repoPath(root: string, path: string): string {
-  const name = relative(root, resolve(root, path)).replaceAll('\\', '/');
+  const name = relative(canonicalPath(root), canonicalPath(resolve(root, path))).replaceAll('\\', '/');
   if (!name || name.startsWith('../') || name === '..' || /[:\u0000-\u001f]/.test(name)) {
     throw new InputError(`Skill path is outside the project: ${path}`);
   }
@@ -353,7 +369,7 @@ function assertKnowledgeReads(observation: Observation, expected: Scenario['know
 }
 
 function repoRoot(root: string) {
-  return realpathSync(gitText(root, ['rev-parse', '--show-toplevel']));
+  return canonicalPath(gitText(root, ['rev-parse', '--show-toplevel']));
 }
 
 function receiptPath(root: string, id: string) {
@@ -447,15 +463,19 @@ function withReplayTrees<T>(root: string, base: string, build: (index: string) =
     const cleanup = [
       ...(newAdded ? [() => git(root, ['worktree', 'remove', '--force', newTree])] : []),
       ...(oldAdded ? [() => git(root, ['worktree', 'remove', '--force', oldTree])] : []),
-      () => rmSync(index, { force: true }),
-      () => rmdirSync(scratch),
+      () => rmSync(index, { force: true, ...RM_RETRY_OPTIONS }),
+      () => rmSync(scratch, { recursive: true, force: true, ...RM_RETRY_OPTIONS }),
     ];
     const errors: string[] = [];
     for (const remove of cleanup) {
       try { remove(); } catch (error) { errors.push(String(error)); }
     }
     if (errors.length) {
-      throw new Error([...(failure ? [String(failure)] : []), ...errors].join('\n'), { cause: failure });
+      if (failure !== undefined) {
+        console.warn(`[skill-replay] Cleanup warning after replay failure: ${errors.join('; ')}`);
+      } else {
+        throw new Error(errors.join('\n'));
+      }
     }
   }
 }
@@ -548,6 +568,7 @@ export function replaySkillPackage(root: string, data: unknown, options: { runne
 export function readSkillReplayReceipt(root: string, id: string): ReplayReceipt & { id: string } {
   if (!/^[a-f0-9]{64}$/.test(id)) throw new InputError('Expected an exact Skill replay receipt ID');
   const [topLevel, gitDir] = gitText(root, ['rev-parse', '--show-toplevel', '--absolute-git-dir']).split(/\r?\n/);
+  if (!topLevel || !gitDir) throw new InputError('Unexpected Git repository state for Skill replay receipt');
   root = realpathSync(topLevel);
   const content = readFileSync(join(gitDir, 'evolve-replay', id + '.json'), 'utf8');
   if (sha256(content) !== id) throw new InputError('Skill replay receipt changed');
@@ -564,8 +585,8 @@ export function readSkillReplayReceipt(root: string, id: string): ReplayReceipt 
 }
 
 export function changeSkillVersion(root: string, id: string, rollback = false) {
-  root = repoRoot(root);
   const receipt = readSkillReplayReceipt(root, id);
+  root = repoRoot(root);
   const head = gitText(root, ['rev-parse', 'HEAD']);
   const diff = (from: string, to: string) => gitText(root, ['diff', '--name-only', from, to, '--', ...receipt.files]);
   if (rollback) {
@@ -629,7 +650,7 @@ function observeSkillCommit(root: string, commit: string, targets: readonly Evol
     if (previousSnapshot === undefined) delete process.env.EVOLVE_KNOWLEDGE_SNAPSHOT; else process.env.EVOLVE_KNOWLEDGE_SNAPSHOT = previousSnapshot;
     if (previousDb === undefined) delete process.env.AGENT_MEMORY_DB; else process.env.AGENT_MEMORY_DB = previousDb;
     if (added) git(root, ['worktree', 'remove', '--force', worktree]);
-    rmSync(scratch, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
   }
 }
 

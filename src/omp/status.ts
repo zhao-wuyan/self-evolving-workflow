@@ -1,10 +1,11 @@
 import { realpathSync } from 'node:fs';
-import { InputError } from './common.js';
-import { readProject } from './openviking/config.js';
-import { readExperienceProfile } from './openviking/experience-candidates.js';
-import type { OmpExtensionApi } from './omp-contract.js';
-import { installStatus } from './workflow-install.js';
-import { readEvolveSessions } from './workflow-runtime.js';
+import { InputError } from '../common.js';
+import { normalizeExistingPathForCompare } from '../install/link-git.js';
+import { readProject } from '../openviking/config.js';
+import { readExperienceProfile } from '../openviking/experience-candidates.js';
+import type { OmpExtensionApi } from './contract.js';
+import { installStatus } from '../workflow-install.js';
+import { readEvolveSessions } from '../workflow-runtime.js';
 
 const runStatuses: Record<string, string> = {
   running: '运行中', blocked: '已阻塞', failed: '已失败', cancelled: '已取消', sealed: '已封存',
@@ -72,7 +73,12 @@ export function registerOmpStatus(api: OmpExtensionApi) {
         }),
         section('个人经验采集', () => {
           const profile = readExperienceProfile();
-          return !profile ? '个人经验库未配置' : profile.roots.includes(root) ? '当前项目已开启' : '当前项目未开启';
+          const rootKey = normalizeExistingPathForCompare(root);
+          return !profile
+            ? '个人经验库未配置'
+            : profile.roots.some(item => normalizeExistingPathForCompare(item) === rootKey)
+              ? '当前项目已开启'
+              : '当前项目未开启';
         }),
       ];
       ctx.ui.notify(`Evolve 项目状态\n\n${sections.join('\n\n')}`, 'info');

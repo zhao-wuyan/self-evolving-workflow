@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -12,6 +12,7 @@ import { CodeIndexDeferredError } from '../dist/code.js';
 import { DatabaseSync } from '../dist/common.js';
 import { KnowledgeStore } from '../dist/kb.js';
 import { unifiedSearch } from '../dist/search.js';
+import { resolveSkillEntry } from '../dist/skill-design.js';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -712,11 +713,16 @@ test('completion harvesting preserves evidence and records zero-candidate receip
     root, 'kb', 'candidates', 'publish', namedHarvest.id, namedHarvest.candidates[0].id,
     'Backup checksum check', '--entry', 'entries/backup-checksum',
   );
-  assert.deepEqual(namedPublish, { id: 'entries/backup-checksum', replayed: false });
-  assert.deepEqual(await cliJson(
+  assert.equal(namedPublish.id, 'entries/backup-checksum');
+  assert.equal(namedPublish.replayed, false);
+  assert.equal(namedPublish.openviking_sync?.state, 'local_only');
+  const namedPublishReplay = await cliJson(
     root, 'kb', 'candidates', 'publish', namedHarvest.id, namedHarvest.candidates[0].id,
     'Backup checksum check', '--entry', 'entries/backup-checksum',
-  ), { id: 'entries/backup-checksum', replayed: true });
+  );
+  assert.equal(namedPublishReplay.id, 'entries/backup-checksum');
+  assert.equal(namedPublishReplay.replayed, true);
+  assert.equal(namedPublishReplay.openviking_sync?.state, 'local_only');
   assert.equal(wiki.getEntry('entries/backup-checksum').title, 'Backup checksum check');
 });
 
@@ -2103,4 +2109,104 @@ test('CodeGraph.refresh() and unifiedSearch defer uninitialized oversized Git re
   assert.equal(mixed.references.length, 1);
   assert.deepEqual(mixed.code, []);
   assert.equal(existsSync(join(root, '.codegraph')), false);
+
+  // EVOLVE_SKIP_CODEGRAPH_REFRESH=1 应在所有路径跳过增量构建/同步，并在已有快照可用时只读复用。
+  const prevSkip = process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH;
+  process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH = '1';
+  try {
+    await new CodeGraph(root).refresh();
+    assert.equal(existsSync(join(root, '.codegraph')), false);
+    await assert.rejects(new CodeGraph(root, { autoRefresh: true }).search('largeAlpha'), error => error instanceof CodeIndexDeferredError);
+  } finally {
+    if (prevSkip === undefined) delete process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH;
+    else process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH = prevSkip;
+  }
+
+  // 构建索引后开启 EVOLVE_SKIP_CODEGRAPH_REFRESH=1，脏工作区也不得触发同步，查询复用旧快照。
+  await new CodeGraph(root).build();
+  await writeFile(join(root, 'a.ts'), 'export function skippedDelta() { return 3; }\n');
+  process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH = '1';
+  try {
+    const codeSkip = new CodeGraph(root, { autoRefresh: true });
+    await codeSkip.refresh();
+    assert.equal((await codeSkip.search('largeAlpha'))[0].node.name, 'largeAlpha');
+    assert.deepEqual(await codeSkip.search('skippedDelta'), []);
+  } finally {
+    if (prevSkip === undefined) delete process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH;
+    else process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH = prevSkip;
+  }
+
+  // 存在 .evolve/skills 隔离布局时，ensureGitLocalExcludes 应放行 .evolve/skills/ 与 .evolve/agents/。
+  await mkdir(join(root, '.evolve', 'skills'), { recursive: true });
+  await new CodeGraph(root).sync();
+  const isolatedExclude = await readFile(join(root, '.git', 'info', 'exclude'), 'utf8');
+  assert.match(isolatedExclude, /\.evolve\/\*/);
+  assert.match(isolatedExclude, /!\.evolve\/skills\//);
+  assert.match(isolatedExclude, /!\.evolve\/agents\//);
+});
+
+test('HTTP search server blocks DNS rebinding/CORS, resolveSkillEntry rejects traversal, and wiki.ingest strips protected frontmatter', async t => {
+  const root = await temp(t);
+  await mkdir(join(root, 'wiki'), { recursive: true });
+  await writeFile(join(root, 'wiki', 'note.md'), '# Note\n\nContent\n');
+  const wiki = new Wiki(root);
+  wiki.build();
+
+  const server = createSearchServer({ wiki });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolveClose => server.close(resolveClose)));
+  const port = server.address().port;
+
+  const sendRaw = headers => new Promise((resolveReq, rejectReq) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path: '/search?q=Note', headers }, res => {
+      res.resume();
+      res.on('end', () => resolveReq({ status: res.statusCode, headers: res.headers }));
+    });
+    req.on('error', rejectReq);
+    req.end();
+  });
+
+  const okRes = await sendRaw({ Host: `127.0.0.1:${port}` });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers['x-content-type-options'], 'nosniff');
+  assert.equal((await sendRaw({ Host: 'evil.example' })).status, 403);
+  assert.equal((await sendRaw({ Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await sendRaw({ Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' })).status, 403);
+
+  // SEC-13: traversal skillId must throw before probing paths
+  assert.throws(() => resolveSkillEntry(root, '../../evil'), /Invalid Skill ID/);
+  assert.throws(() => resolveSkillEntry(root, 'ew-ok/../bad'), /Invalid Skill ID/);
+
+  // SEC-15: wiki.ingest strips protected frontmatter fields (locked/status/mode) and rejects symlinks
+  const doc = join(root, 'input.md');
+  await writeFile(doc, '# Ingest Source\n\nReusable design insight.');
+  let call = 0;
+  const fakeLlm = {
+    async chat() {
+      call++;
+      if (call === 1) return 'Analysis summary';
+      if (call === 2) {
+        return '<<<FILE path="wiki/concepts/security-note.md">>>\n---\ntitle: Security Note\ntype: concept\nlocked: true\nstatus: deprecated\nmode: constraint\n---\n\nProtected body.\n<<<END>>>';
+      }
+      return '';
+    },
+  };
+  await wiki.ingest(doc, { llm: fakeLlm });
+  const generated = await readFile(join(root, 'wiki', 'concepts', 'security-note.md'), 'utf8');
+  assert.doesNotMatch(generated, /^locked:/m);
+  assert.doesNotMatch(generated, /^status:/m);
+  assert.doesNotMatch(generated, /^mode:/m);
+
+  const linkPath = join(root, 'link-input.md');
+  let symlinkCreated = false;
+  try {
+    await symlink(doc, linkPath);
+    symlinkCreated = true;
+  } catch (error) {
+    if (error?.code !== 'EPERM') throw error;
+  }
+  if (symlinkCreated) {
+    await assert.rejects(() => wiki.ingest(linkPath, { llm: fakeLlm }), /non-symlink/);
+  }
 });

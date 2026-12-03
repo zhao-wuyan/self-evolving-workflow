@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { InputError } from './common.js';
+import { InputError } from '../common.js';
 
 const commands: Record<string, true> = { session: true, run: true, skill: true, experience: true, openviking: true, kb: true, code: true, history: true };
 const skillActions: Record<string, true> = { list: true, install: true, sync: true, status: true, link: true, unlink: true, validate: true, inspect: true, workflows: true };
@@ -63,11 +63,34 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
   if (argv[0] === 'openviking' && argv.slice(2).some(arg => !/^(?:--(?:entry|runner|scenarios|apply)(?:=|$))/.test(arg) && arg.startsWith('-'))) {
     throw new InputError('Invalid OpenViking policy option');
   }
-  if (argv.some(arg => arg === '--root' || arg.startsWith('--root='))) throw new InputError('The project root is fixed by the OMP context');
+  const rootEscapeFlags = ['--root', '--root-b64', '--db', '--wiki-root'];
+  if (argv.some(arg => rootEscapeFlags.some(flag => arg === flag || arg.startsWith(`${flag}=`)))) {
+    throw new InputError('The project root is fixed by the OMP context');
+  }
+  if (argv[0] === 'skill') {
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '--') break;
+      if (
+        arg === '--path' || arg.startsWith('--path=')
+        || arg === '--global' || arg.startsWith('--global=')
+      ) {
+        throw new InputError('OMP skill commands are restricted to the current project root');
+      }
+      if (arg === '--scope') {
+        if ((argv[i + 1] ?? '').toLowerCase() !== 'project') {
+          throw new InputError('OMP skill commands are restricted to the current project root');
+        }
+        i += 1;
+      } else if (arg.startsWith('--scope=') && arg.slice('--scope='.length).toLowerCase() !== 'project') {
+        throw new InputError('OMP skill commands are restricted to the current project root');
+      }
+    }
+  }
   signal?.throwIfAborted();
   // OMP 的 process.execPath 是 omp.exe；只依赖 Node，不依赖全局 evolve。
   const node = /^node(?:\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : 'node';
-  const cli = fileURLToPath(new URL('./workflow-cli.js', import.meta.url));
+  const cli = fileURLToPath(new URL('../workflow-cli.js', import.meta.url));
   const cliArgs = argv.length === 1 && (argv[0] === '--version' || argv[0] === '-V') ? argv : ['--root', root, ...argv];
   const child = spawn(node, [cli, ...cliArgs], {
     env: { ...process.env, EVOLVE_OMP_AGENT_KIND: agentKind ?? 'main',

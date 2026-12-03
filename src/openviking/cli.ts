@@ -27,7 +27,7 @@ export const openVikingHelp = [
   'init reuses a single existing managed Skill root or defaults to .evolve/skills (and commits .evolve/agents locally; override with --host; pass --instructions to update AGENTS.md).',
   'policy previews by default; --apply creates a local Git commit and never publishes.',
   'sync prepares/pulls Session assets; finish publishes completed Session assets. Use knowledge for Wiki approved after closeout or without a Session.',
-  'knowledge preview reads remote state without uploading; publish requires authorization for the exact preview and preserves remote Skills/Memory.',
+  'OpenViking knowledge preview reads remote state without uploading; publish requires authorization for the exact preview and preserves remote Skills/Memory.',
   'Fallback never publishes, bypasses integrity checks, or substitutes local data for an ov: ID.',
 ].join('\n');
 

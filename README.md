@@ -149,7 +149,7 @@ evolve skill workflows show ew-impeccable
 ## 迁移与开发
 
 - **从 Maestro Flow 迁移**：`evolve kb import --knowhow-only` 预览，确认后加 `--apply` 写入 Wiki；支持 `--root <target>` 跨项目导入与 `--repository "<UUID>"` 范围检索。
-- **源码测试**：`npm ci && npm test` 运行 TypeScript 编译与单元测试；`node test/ew-layout.mjs` 校验 Skill 包结构与链接。
+- **源码测试**：`npm ci && npm test` 运行 TypeScript 编译与单元测试；`node test/ew-layout.test.mjs` 校验 Skill 包结构与链接。
 
 ## 致谢与许可
 

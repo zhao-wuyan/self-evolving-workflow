@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { InputError, requireText } from './common.js';
-import { experienceCommand } from './openviking/experience.js';
-import type { ExperienceContent } from './openviking/experience-candidates.js';
-import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
+import { InputError, requireText } from '../common.js';
+import { experienceCommand } from '../openviking/experience.js';
+import type { ExperienceContent } from '../openviking/experience-candidates.js';
+import type { OmpCommandContext, OmpExtensionApi } from './contract.js';
 
 const commandName = 'evolve-experience';
 const actions = [

@@ -1,16 +1,15 @@
-import { InputError } from './common.js';
-import type { OmpCommandContext } from './omp-contract.js';
-import { installHosts } from './workflow-install.js';
+import { InputError } from '../common.js';
+import type { OmpCommandContext } from './contract.js';
+import { installHosts } from '../workflow-install.js';
 import {
   linkHostTargets,
   type AgentFallbackMode,
   type SkillLinkAction,
   type SkillLinkEntry,
-  type SkillLinkHookAction,
-  type SkillLinkHookResult,
   type SkillLinkMode,
   type SkillLinkResult,
-} from './workflow-link.js';
+} from '../install/links.js';
+import type { SkillLinkHookAction, SkillLinkHookResult } from '../install/link-hooks.js';
 
 const usage = '/evolve-init link [apply|status|remove|hook|help] [agy|omp|claude|codex|all] [--mode entries|dir] [--agent-fallback skip|hardlink] [--all-worktrees] [--install-hook]';
 

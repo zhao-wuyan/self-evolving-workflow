@@ -1,29 +1,31 @@
 import {
   cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  realpathSync, rmdirSync, rmSync, writeFileSync,
+  realpathSync, rmdirSync, rmSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { InputError, evolveDir } from './common.js';
-import type { OmpCommandContext, OmpExtensionApi } from './omp-contract.js';
+import { InputError, RM_RETRY_OPTIONS, evolveDir, writeJsonAtomic } from '../common.js';
+import { normalizeExistingPathForCompare, normalizePathForCompare as normalizePathKey } from '../install/link-git.js';
+import type { OmpCommandContext, OmpExtensionApi } from './contract.js';
 import {
   formatSkillLinkHookSummary, formatSkillLinkSummary, hasWindowsAgentEperm, linkHostChoices,
   parseLinkArgs, promptWindowsAgentFallback, selectLinkHost, summarizeLinkedContainers,
-} from './omp-link.js';
-import { handleOmpMigration } from './omp-migrate.js';
-import { handleOmpOpenViking } from './omp-openviking.js';
-import { handleOmpUpdate, updateCompletions } from './omp-update.js';
-import { gitText } from './openviking/git.js';
-import { inspectInitSkillRoots, type OpenVikingSkillTarget } from './openviking/lifecycle.js';
-import { manageEvolveIgnore } from './workflow-ignore.js';
+} from './link.js';
+import { handleOmpMigration } from './migrate.js';
+import { handleOmpOpenViking } from './openviking.js';
+import { handleOmpUpdate, updateCompletions } from './update.js';
+import { gitText } from '../openviking/git.js';
+import { inspectInitSkillRoots, type OpenVikingSkillTarget } from '../openviking/lifecycle.js';
+import { manageEvolveIgnore } from '../install/ignore.js';
 import {
   installSkills, installStatus, projectInstructionPlan, provisionProjectInstructions,
   renameWithRetry, shippedSkillNames, type ProjectInstallHost,
-} from './workflow-install.js';
+} from '../workflow-install.js';
 import {
-  hasManagedLinksInHost, linkHostTargets, manageSkillLinkHooks, manageSkillLinks,
+  hasManagedLinksInHost, linkHostTargets, manageSkillLinks,
   type LinkHost,
-} from './workflow-link.js';
-import { workflowHead } from './workflow-skills.js';
+} from '../install/links.js';
+import { manageSkillLinkHooks } from '../install/link-hooks.js';
+import { workflowHead } from '../workflow-skills.js';
 
 const commandName = 'evolve-init';
 const usage = `/${commandName} [update [宿主] [--force] | openviking [status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
@@ -87,13 +89,6 @@ export interface LocalInitPostStepResult {
   instructionsStatus?: string;
 }
 
-const RM_RETRY_OPTIONS = { maxRetries: 5, retryDelay: 50 } as const;
-
-function normalizePathKey(path: string): string {
-  const resolved = resolve(path);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
 function moveDirectory(src: string, dest: string): void {
   mkdirSync(dirname(dest), { recursive: true });
   try {
@@ -132,13 +127,7 @@ function removeManifestTarget(manifestFile: string, oldSkillsAbs: string): void 
     }
   }
   if (!changed) return;
-  const temp = join(dirname(manifestFile), `.evolve-manifest-${process.pid}-${Date.now()}.tmp`);
-  try {
-    writeFileSync(temp, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
-    renameWithRetry(temp, manifestFile);
-  } finally {
-    rmSync(temp, { force: true, ...RM_RETRY_OPTIONS });
-  }
+  writeJsonAtomic(manifestFile, parsed);
 }
 
 export function hasTrackedEvolveSkills(root: string, skillsDir: string): boolean {
@@ -618,7 +607,7 @@ export function registerOmpInit(api: OmpExtensionApi) {
         if (input) throw new InputError(usage);
 
         const root = realpathSync(ctx.cwd);
-        if (realpathSync(gitText(root, ['rev-parse', '--show-toplevel'])) !== root) {
+        if (normalizeExistingPathForCompare(gitText(root, ['rev-parse', '--show-toplevel'])) !== normalizeExistingPathForCompare(root)) {
           throw new InputError('请从项目 Git 根目录运行此命令');
         }
 

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { InputError, requireText } from './common.js';
-import { contentSha256, KnowledgeReads, validateKnowledgeReads, type KnowledgeReadsReceipt } from './knowledge-reads.js';
-import type { KnowledgeSourceBinding, OmpInvocationContext, RunBinding } from './omp-contract.js';
-import type { WikiPrior } from './workflow-knowledge.js';
-import type { OpenVikingReadEvidence } from './openviking/types.js';
+import { InputError, requireText } from '../common.js';
+import { contentSha256, KnowledgeReads, validateKnowledgeReads, type KnowledgeReadsReceipt } from '../knowledge-reads.js';
+import type { KnowledgeSourceBinding, OmpInvocationContext, RunBinding } from './contract.js';
+import type { WikiPrior } from '../workflow-knowledge.js';
+import type { OpenVikingReadEvidence } from '../openviking/types.js';
 
-import type { WorkflowStore } from './workflow-runtime.js';
-import type { KnowledgeToolAccess, KnowledgeUpdate } from './workflow-knowledge-tools.js';
-import { validateRemoteReads } from './openviking/evidence.js';
+import type { WorkflowStore } from '../workflow-runtime.js';
+import type { KnowledgeToolAccess, KnowledgeUpdate } from '../workflow-knowledge-tools.js';
+import { validateRemoteReads } from '../openviking/evidence.js';
 export interface HostKnowledgeState {
   binding?: RunBinding;
   source?: KnowledgeSourceBinding;

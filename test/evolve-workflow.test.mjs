@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from '../dist/common.js';
+import { DatabaseSync, RM_RETRY_OPTIONS } from '../dist/common.js';
 import { test } from 'node:test';
 import { cli, fixture } from './evolve-workflow-support.mjs';
 import { evolveSessionReceipt, readEvolveSessions, workflowDbPath } from '../dist/workflow-runtime.js';
@@ -108,14 +111,12 @@ test('All shipped step and mode contracts resolve in the installed Git packages'
     assert.equal(names.length, 25);
     assert.equal(names.filter(name => name.startsWith('ew-')).length, 25);
     assert.ok(names.includes('ew-odyssey-arch'));
-    const single = f.evolve('skill', 'validate', 'ew-odyssey-arch');
-    assert.equal(single.skill_id, 'ew-odyssey');
-    const allValidated = f.evolve('skill', 'validate', '--all');
-    assert.equal(allValidated.failed, 0);
-    const byCommand = new Map(allValidated.results.map(item => [item.command, item]));
+    const batch = f.evolve('skill', 'validate', '--all');
+    assert.equal(batch.failed, 0);
+    const byCommand = new Map(batch.results.map(entry => [entry.command, entry]));
     for (const name of names) {
       const entry = byCommand.get(name);
-      assert.ok(entry?.ok, `expected ${name} to pass validation`);
+      assert.ok(entry && entry.ok, name);
       const binding = entry.result;
       assert.match(binding.commit, /^[0-9a-f]{40}$/);
       assert.equal(binding.entry, 'SKILL.md');
@@ -127,6 +128,10 @@ test('All shipped step and mode contracts resolve in the installed Git packages'
         assert.equal(binding.skill_id, name);
       }
     }
+    assert.ok(byCommand.get('ew-orchestrate')?.ok);
+    assert.ok(byCommand.get('ew-odyssey')?.ok);
+    const single = f.evolve('skill', 'validate', 'ew-odyssey-arch');
+    assert.equal(single.validated, true);
     const session = 'readonly-audit';
     f.open(session, '');
     assert.throws(() => f.evolve('session', 'step', 'add', ...f.fence(session), '--step-id', 'audit',
@@ -539,9 +544,6 @@ test('Project install wraps skills in host folders (.agents, .codex, .claude) an
       assert.ok(existsSync(join(fHosts.root, dir, 'skills', 'ew-orchestrate', 'SKILL.md')));
       assert.ok(existsSync(join(fHosts.root, dir, 'skills', 'ew-odyssey', 'SKILL.md')));
     }
-    assert.ok(existsSync(join(fHosts.root, '.omp', 'skills', 'ew-orchestrate', 'SKILL.md')));
-    assert.ok(existsSync(join(fHosts.root, '.omp', 'skills', 'ew-odyssey', 'SKILL.md')));
-    assert.ok(existsSync(join(fHosts.root, '.omp', 'agent', 'agents', 'workflow-executor.md')));
     assert.ok(existsSync(join(fHosts.root, '.codex', 'agents', 'team-worker.toml')));
     assert.ok(existsSync(join(fHosts.root, '.claude', 'agents', 'team-worker.md')));
     assert.ok(existsSync(join(fHosts.root, '.agents', 'agents', 'team-worker.md')));
@@ -563,56 +565,6 @@ test('Project install wraps skills in host folders (.agents, .codex, .claude) an
     assert.equal(fHosts.evolve('skill', 'validate', 'ew-odyssey-debug').package_path, '.agents/skills/ew-odyssey');
   } finally {
     fHosts.cleanup();
-  }
-});
-
-test('OMP project install writes .omp/skills, puts Agents in .omp/agents and binds runs with new root precedence', () => {
-  const f = fixture('evolve-install-omp-native-');
-  try {
-    f.git('rm', '-rfq', 'skills');
-    f.git('commit', '-qm', 'Remove root skills directory for native OMP install');
-    const installed = f.evolve('skill', 'install', '--scope', 'project', '--host', 'omp', '--skill', 'ew-orchestrate', '--yes');
-    assert.equal(installed.host, 'omp');
-    assert.equal(installed.root, join(f.root, '.omp'));
-    assert.equal(installed.skills_dir, join(f.root, '.omp', 'skills'));
-    assert.equal(installed.agents_dir, join(f.root, '.omp', 'agents'));
-    assert.ok(existsSync(join(f.root, '.omp', 'skills', 'ew-orchestrate', 'SKILL.md')));
-    assert.ok(existsSync(join(f.root, '.omp', 'agents', 'workflow-planner.md')));
-    assert.equal(existsSync(join(f.root, '.omp', 'agent', 'agents')), false);
-    assert.equal(existsSync(join(f.root, 'skills', 'ew-orchestrate', 'SKILL.md')), false);
-    assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /\.omp\/skills\//);
-
-    const status = f.evolve('skill', 'status', '--scope', 'project', '--host', 'omp');
-    const target = status.targets[0];
-    assert.equal(target.root, join(f.root, '.omp'));
-    assert.equal(target.skills_dir, join(f.root, '.omp', 'skills'));
-    assert.equal(target.agents_dir, join(f.root, '.omp', 'agents'));
-    assert.equal(target.manifest_recorded, true);
-    assert.equal(target.skills.find(item => item.name === 'ew-orchestrate').status, 'up_to_date');
-
-    f.git('add', '.omp', 'AGENTS.md');
-    f.git('commit', '-qm', 'Commit native OMP Skills');
-    const binding = f.evolve('skill', 'validate', 'ew-analyze');
-    assert.equal(binding.package_path, '.omp/skills/ew-orchestrate/steps/ew-analyze');
-    const opened = f.open('omp-native-bind', 'ew-analyze');
-    const run = f.next('omp-native-bind', opened.orchestration_revision);
-    assert.equal(run.skill_ref.package_path, '.omp/skills/ew-orchestrate/steps/ew-analyze');
-    readBound(f, 'omp-native-bind', run);
-
-    // 验证 projectSkillRoots 优先级：skills > .agents/skills > .omp/skills。
-    const agyInstall = f.evolve('skill', 'install', '--scope', 'project', '--host', 'agy', '--skill', 'ew-orchestrate', '--yes');
-    assert.equal(agyInstall.skills_dir, join(f.root, '.agents', 'skills'));
-    f.git('add', '.agents/skills');
-    f.git('commit', '-qm', 'Commit .agents/skills beside .omp/skills');
-    assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, '.agents/skills/ew-orchestrate/steps/ew-analyze');
-
-    const rootInstall = f.evolve('skill', 'install', '--scope', 'project', '--skill', 'ew-orchestrate', '--yes');
-    assert.equal(rootInstall.skills_dir, join(f.root, 'skills'));
-    f.git('add', 'skills');
-    f.git('commit', '-qm', 'Commit root skills beside .agents/skills and .omp/skills');
-    assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, 'skills/ew-orchestrate/steps/ew-analyze');
-  } finally {
-    f.cleanup();
   }
 });
 
@@ -725,8 +677,6 @@ test('Plugin install and export create host-valid bundles for claude, codex, and
       interface: { displayName: 'Team Marketplace' },
       plugins: [{ name: 'existing-plugin', source: { source: 'local', path: './plugins/existing' } }],
     }, null, 2));
-    assert.throws(() => f.evolve('skill', 'install', '--plugin', '--host', 'omp', '--yes'), /omp plugin install/);
-    assert.throws(() => f.evolve('skill', 'status', '--plugin', '--host', 'omp'), /omp plugin install/);
 
     const installed = f.evolve('skill', 'install', '--plugin', '--scope', 'project', '--host', 'all', '--yes');
     assert.equal(installed.mode, 'plugin');
@@ -817,306 +767,38 @@ test('Plugin install and export create host-valid bundles for claude, codex, and
     const repoRoot = dirname(dirname(cli));
     const home3 = join(f.root, 'user-home-repo');
     mkdirSync(home3, { recursive: true });
+    const repoEnv = { ...f.env, HOME: home3, USERPROFILE: home3, CODEX_HOME: join(home3, '.codex'), CLAUDE_CONFIG_DIR: join(home3, '.claude') };
+    const hasLocalEvolveInstall = existsSync(join(repoRoot, '.evolve', 'install-manifest.json'))
+      || existsSync(join(repoRoot, '.evolve', 'skills', 'ew-orchestrate', 'SKILL.md'));
     const repoUpdate = JSON.parse(execFileSync(process.execPath, [cli, 'update'], {
       cwd: repoRoot,
-      env: { ...f.env, HOME: home3, USERPROFILE: home3, CODEX_HOME: join(home3, '.codex'), CLAUDE_CONFIG_DIR: join(home3, '.claude') },
+      env: repoEnv,
       encoding: 'utf8',
       windowsHide: true,
     }));
-    assert.equal(repoUpdate.mode, 'quick_install');
-    assert.deepEqual(repoUpdate.scopes, ['user']);
+    const sourceSkillsDir = realpathSync(join(repoRoot, 'skills'));
+    assert.equal(
+      repoUpdate.skills.targets.some(target => target.skills_dir && realpathSync(target.skills_dir) === sourceSkillsDir),
+      false,
+    );
+    if (hasLocalEvolveInstall) {
+      assert.equal(repoUpdate.mode, 'detected');
+      const userQuick = JSON.parse(execFileSync(process.execPath, [cli, 'update', '--scope', 'user'], {
+        cwd: repoRoot,
+        env: repoEnv,
+        encoding: 'utf8',
+        windowsHide: true,
+      }));
+      assert.equal(userQuick.mode, 'quick_install');
+      assert.deepEqual(userQuick.scopes, ['user']);
+    } else {
+      assert.equal(repoUpdate.mode, 'quick_install');
+      assert.deepEqual(repoUpdate.scopes, ['user']);
+    }
     assert.ok(existsSync(join(home3, '.codex', 'skills', 'ew-orchestrate', 'SKILL.md')));
     assert.throws(() => execFileSync(process.execPath, [cli, 'update', '--path', 'out'], {
       cwd: f.root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     }), /--path is only supported/);
-    assert.throws(() => execFileSync(process.execPath, [cli, 'update', '--plugin', '--host', 'omp'], {
-      cwd: f.root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    }), /omp plugin install/);
-  } finally {
-    f.cleanup();
-  }
-});
-
-test('evolve ignore check and apply manage repo root .gitignore rules without hiding OpenViking configs', () => {
-  const f = fixture('evolve-cli-ignore-');
-  try {
-    f.write('.gitignore', '/.evolve/\n/bin/\n');
-    const checked = f.evolve('ignore', 'check');
-    assert.equal(checked.schema_version, 'evolve-ignore/1.0');
-    assert.equal(checked.status, 'missing');
-    assert.ok(checked.missing.includes('/.evolve/*'));
-    assert.ok(checked.missing.includes('!/.evolve/openviking.json'));
-    assert.ok(checked.missing.includes('!/.evolve/skills/'));
-    assert.ok(checked.missing.includes('!/.evolve/agents/'));
-    assert.ok(checked.missing.includes('/.codegraph/'));
-    assert.deepEqual(checked.applied, []);
-    assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), '/.evolve/\n/bin/\n');
-
-    const applied = f.evolve('ignore');
-    assert.equal(applied.status, 'applied');
-    assert.deepEqual(applied.applied, checked.missing);
-    const runtime = ['.evolve/workflow.db', '.evolve/runs/session/report.md', '.evolve/ovcli.conf', '.agent-memory/index', '.codegraph/index'];
-    assert.deepEqual(
-      f.git(
-        'check-ignore',
-        '--no-index',
-        '--',
-        ...runtime,
-        '.evolve/openviking.json',
-        '.evolve/evolution.json',
-        '.evolve/skills/ew-orchestrate/SKILL.md',
-        '.evolve/agents/workflow-executor.md',
-      ).split('\n'),
-      runtime,
-    );
-
-    const repeated = f.evolve('ignore', 'apply');
-    assert.equal(repeated.status, 'up_to_date');
-    assert.deepEqual(repeated.missing, []);
-    assert.deepEqual(repeated.applied, []);
-  } finally {
-    f.cleanup();
-  }
-});
-
-test('evolve isolated layout (.evolve/skills + .evolve/agents), AGENTS.md CLI guard, and evolve skill link with .git/info/exclude', () => {
-  const f = fixture('evolve-cli-link-');
-  try {
-    f.git('rm', '-rfq', 'skills');
-    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-    f.git('commit', '-qm', 'Remove root skills for isolated .evolve test');
-    const installed = f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--yes');
-    assert.equal(installed.host, 'evolve');
-    assert.equal(installed.skills_dir, join(f.root, '.evolve', 'skills'));
-    assert.equal(installed.agents_dir, join(f.root, '.evolve', 'agents'));
-    assert.ok(existsSync(join(f.root, '.evolve', 'skills', 'ew-orchestrate', 'SKILL.md')));
-    assert.ok(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')));
-
-    const agentsMd = readFileSync(join(f.root, 'AGENTS.md'), 'utf8');
-    assert.match(agentsMd, /\.evolve\/skills\//);
-    assert.match(agentsMd, /Activation guard/i);
-    assert.match(agentsMd, /skip this entire section silently/i);
-
-    f.evolve('ignore');
-    f.git('add', '.gitignore', '.evolve/skills', '.evolve/agents', 'AGENTS.md');
-    f.git('commit', '-qm', '提交 .evolve 隔离目录');
-
-    const ignoreAfterCommit = f.evolve('ignore', 'check');
-    assert.equal(ignoreAfterCommit.status, 'up_to_date');
-    assert.deepEqual(ignoreAfterCommit.tracked, []);
-
-    const validated = f.evolve('skill', 'validate', 'ew-analyze');
-    assert.equal(validated.package_path, '.evolve/skills/ew-orchestrate/steps/ew-analyze');
-
-    const linked = f.evolve('skill', 'link', '--mode', 'dir', '--host', 'agy,claude,codex');
-    assert.equal(linked.schema_version, 'evolve-skill-link/1.0');
-    assert.equal(linked.source_skills, '.evolve/skills');
-    assert.equal(linked.source_agents, '.evolve/agents');
-    assert.ok(linked.entries.some(item => item.link_path === '.agents/skills' && item.status === 'linked'));
-    assert.ok(linked.entries.some(item => item.link_path === '.agents/agents' && item.status === 'linked'));
-    assert.ok(linked.entries.some(item => item.link_path === '.claude/skills' && item.status === 'linked'));
-    assert.ok(linked.entries.some(item => item.link_path === '.claude/agents' && item.status === 'linked'));
-    assert.ok(linked.entries.some(item => item.link_path === '.codex/skills' && item.status === 'linked'));
-    assert.ok(linked.entries.some(item => item.link_path === '.codex/agents' && item.status === 'skipped'));
-    assert.ok(linked.warnings.some(line => /Codex agents require \.toml/i.test(line)));
-    assert.ok(existsSync(join(f.root, '.agents', 'skills', 'ew-orchestrate', 'SKILL.md')));
-    assert.ok(existsSync(join(f.root, '.claude', 'agents', 'workflow-executor.md')));
-    assert.ok(existsSync(join(f.root, '.codex', 'skills', 'ew-orchestrate', 'SKILL.md')));
-
-    // 写入 .git/info/exclude 后工作区保持干净，且 installStatus 不把软链接误算作已安装目录。
-    assert.equal(f.git('status', '--porcelain'), '');
-    const excludeText = readFileSync(linked.exclude_path, 'utf8');
-    assert.match(excludeText, /# evolve:local-links:start/);
-    assert.match(excludeText, /\/\.agents\/skills/);
-    assert.match(excludeText, /\/\.claude\/agents/);
-    assert.match(excludeText, /\/\.codex\/skills/);
-
-    const statusTargets = f.evolve('skill', 'status', '--scope', 'project').targets;
-    assert.equal(statusTargets.length, 1);
-    assert.equal(statusTargets[0].host, 'evolve');
-
-    // 即使 .evolve/install-manifest.json 残留迁移前的 .agents/skills 旧记录，软链接目录也不应被 status/update 误列。
-    const manifestFile = join(f.root, '.evolve', 'install-manifest.json');
-    const manifestData = JSON.parse(readFileSync(manifestFile, 'utf8'));
-    const linkedSkillsDir = join(f.root, '.agents', 'skills');
-    manifestData.targets[linkedSkillsDir] = {
-      ...manifestData.targets[join(f.root, '.evolve', 'skills')],
-      host: 'agy',
-      skills_dir: linkedSkillsDir,
-      agents_dir: join(f.root, '.agents', 'agents'),
-    };
-    writeFileSync(manifestFile, JSON.stringify(manifestData, null, 2) + '\n', 'utf8');
-    const statusWithStaleManifest = f.evolve('skill', 'status', '--scope', 'project').targets;
-    assert.equal(statusWithStaleManifest.length, 1);
-    assert.equal(statusWithStaleManifest[0].host, 'evolve');
-
-    // `evolve update --scope project` 仅更新真实 .evolve/skills 目录，跳过软链接宿主目录。
-    const evolveSkill = join(f.root, '.evolve', 'skills', 'ew-knowledge', 'SKILL.md');
-    const originalEvolveSkill = readFileSync(evolveSkill, 'utf8');
-    writeFileSync(evolveSkill, originalEvolveSkill + '\n<!-- stale evolve -->\n', 'utf8');
-    const updatedIsolated = f.evolve('update', '--scope', 'project');
-    assert.equal(updatedIsolated.mode, 'detected');
-    assert.equal(updatedIsolated.skills.targets.length, 1);
-    assert.equal(updatedIsolated.skills.targets[0].host, 'evolve');
-    assert.deepEqual(updatedIsolated.skills.upgraded, ['ew-knowledge']);
-    assert.equal(readFileSync(evolveSkill, 'utf8'), originalEvolveSkill);
-
-    // 幂等重复执行。
-    const repeated = f.evolve('skill', 'link', '--mode', 'dir', '--host', 'agy');
-    assert.ok(repeated.entries.every(item => item.status === 'kept'));
-
-    // dir 模式下目标已是常规目录时拒绝覆盖。
-    f.write('.omp/skills/custom.txt', 'keep');
-    assert.throws(() => f.evolve('skill', 'link', '--mode', 'dir', '--host', 'omp'), /already exists/i);
-
-    // 移除软链接后保留真实 .evolve 源目录并清理 exclude。
-    const removed = f.evolve('skill', 'link', 'remove', '--host', 'agy,claude,codex');
-    assert.ok(removed.entries.some(item => item.link_path === '.agents/skills' && item.status === 'removed'));
-    assert.equal(existsSync(join(f.root, '.agents', 'skills')), false);
-    assert.equal(existsSync(join(f.root, '.claude', 'agents')), false);
-    assert.equal(existsSync(join(f.root, '.evolve', 'skills', 'ew-orchestrate', 'SKILL.md')), true);
-    assert.equal(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')), true);
-    assert.deepEqual(removed.excluded, []);
-    assert.doesNotMatch(readFileSync(removed.exclude_path, 'utf8'), /evolve:local-links:start/);
-  } finally {
-    f.cleanup();
-  }
-});
-
-test('skill status ignores CRLF/LF line-ending differences in installed Skills and Agents while still detecting real edits', () => {
-  const f = fixture('evolve-crlf-status-');
-  try {
-    f.git('rm', '-rfq', 'skills');
-    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-    f.git('commit', '-qm', 'Remove root skills for CRLF status test');
-    f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--yes');
-
-    const convertTreeToCrlf = dir => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) convertTreeToCrlf(full);
-        else if (entry.isFile() && /\.(?:md|txt|json|ya?ml|mjs|js|py|sh)$/i.test(entry.name)) {
-          const text = readFileSync(full, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
-          writeFileSync(full, text, 'utf8');
-        }
-      }
-    };
-    convertTreeToCrlf(join(f.root, '.evolve', 'skills', 'ew-odyssey'));
-    const agentPath = join(f.root, '.evolve', 'agents', 'workflow-executor.md');
-    writeFileSync(agentPath, readFileSync(agentPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf8');
-
-    const crlfStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
-    assert.equal(crlfStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'up_to_date');
-    assert.equal(crlfStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'up_to_date');
-
-    // --upgrade 也不因纯 CRLF 差异误覆盖。
-    const upgraded = f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--upgrade', '--yes');
-    assert.ok(upgraded.kept.includes('ew-odyssey'));
-    assert.equal(upgraded.upgraded.includes('ew-odyssey'), false);
-
-    // 真实文本改动仍立刻检出 outdated。
-    const odysseyEntry = join(f.root, '.evolve', 'skills', 'ew-odyssey', 'SKILL.md');
-    writeFileSync(odysseyEntry, readFileSync(odysseyEntry, 'utf8') + '\r\n<!-- real edit -->\r\n', 'utf8');
-    writeFileSync(agentPath, readFileSync(agentPath, 'utf8') + '\r\n<!-- agent edit -->\r\n', 'utf8');
-    const editedStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
-    assert.equal(editedStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'outdated');
-    assert.equal(editedStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'outdated');
-  } finally {
-    f.cleanup();
-  }
-});
-
-test('renameWithRetry retries transient Windows lock errors and fails fast otherwise', () => {
-  const f = fixture('evolve-rename-retry-');
-  try {
-    const src = join(f.root, 'staged-dir');
-    const dest = join(f.root, 'target-dir');
-    mkdirSync(src, { recursive: true });
-    writeFileSync(join(src, 'SKILL.md'), '# test\n', 'utf8');
-
-    const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
-    const slept = [];
-    let attempts = 0;
-    renameWithRetry(src, dest, {
-      platform: 'win32',
-      delaysMs: [10, 20, 40, 80],
-      sleep: ms => slept.push(ms),
-      rename(from, to) {
-        attempts += 1;
-        if (attempts <= transientCodes.length) {
-          throw Object.assign(new Error(`transient ${transientCodes[attempts - 1]}`), {
-            code: transientCodes[attempts - 1],
-          });
-        }
-        renameSync(from, to);
-      },
-    });
-    assert.equal(attempts, 4);
-    assert.deepEqual(slept, [10, 20, 40]);
-    assert.equal(existsSync(src), false);
-    assert.equal(readFileSync(join(dest, 'SKILL.md'), 'utf8'), '# test\n');
-
-    // Exercises default Atomics.wait sleepSync path with a minimal delay.
-    let realSleepAttempts = 0;
-    const dest2 = join(f.root, 'target-dir-2');
-    renameWithRetry(dest, dest2, {
-      platform: 'win32',
-      delaysMs: [1],
-      rename(from, to) {
-        realSleepAttempts += 1;
-        if (realSleepAttempts === 1) {
-          throw Object.assign(new Error('transient EPERM'), { code: 'EPERM' });
-        }
-        renameSync(from, to);
-      },
-    });
-    assert.equal(realSleepAttempts, 2);
-    assert.equal(readFileSync(join(dest2, 'SKILL.md'), 'utf8'), '# test\n');
-
-    // Stops after bounded retries and rethrows the original error.
-    const exhaustedSlept = [];
-    let exhaustedAttempts = 0;
-    assert.throws(() => renameWithRetry('a', 'b', {
-      platform: 'win32',
-      delaysMs: [5, 10],
-      sleep: ms => exhaustedSlept.push(ms),
-      rename() {
-        exhaustedAttempts += 1;
-        throw Object.assign(new Error('still locked'), { code: 'EPERM' });
-      },
-    }), /still locked/);
-    assert.equal(exhaustedAttempts, 3);
-    assert.deepEqual(exhaustedSlept, [5, 10]);
-
-    // Non-transient error codes fail immediately on Windows.
-    const nonTransientSlept = [];
-    let nonTransientAttempts = 0;
-    assert.throws(() => renameWithRetry('a', 'b', {
-      platform: 'win32',
-      delaysMs: [5, 10],
-      sleep: ms => nonTransientSlept.push(ms),
-      rename() {
-        nonTransientAttempts += 1;
-        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-      },
-    }), /missing/);
-    assert.equal(nonTransientAttempts, 1);
-    assert.deepEqual(nonTransientSlept, []);
-
-    // Non-Windows platforms do not retry EPERM.
-    const posixSlept = [];
-    let posixAttempts = 0;
-    assert.throws(() => renameWithRetry('a', 'b', {
-      platform: 'linux',
-      delaysMs: [5, 10],
-      sleep: ms => posixSlept.push(ms),
-      rename() {
-        posixAttempts += 1;
-        throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
-      },
-    }), /permission denied/);
-    assert.equal(posixAttempts, 1);
-    assert.deepEqual(posixSlept, []);
   } finally {
     f.cleanup();
   }
@@ -1219,7 +901,7 @@ test('renameWithRetry retries transient Windows lock errors and fails fast other
 });
 
 function bareGitRepo(prefix) {
-  const root = mkdtempSync(join(tmpdir(), prefix));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), prefix));
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
   const runCli = (args, cwd = root) => JSON.parse(
     execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', windowsHide: true }),
@@ -1241,11 +923,11 @@ function bareGitRepo(prefix) {
     git,
     runCli,
     write,
-    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+    cleanup: () => rmSync(root, { recursive: true, force: true, ...RM_RETRY_OPTIONS }),
   };
 }
 
-test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexistence, hash leftover replacement, and status/update isolation', () => {
+test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexistence, mixed-host updates, and status/update isolation', () => {
   const f = bareGitRepo('evolve-isolated-link-');
   try {
     // 1. Install into isolated .evolve/skills + .evolve/agents
@@ -1255,6 +937,8 @@ test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexiste
     assert.equal(existsSync(join(f.root, '.evolve', 'agents', 'workflow-executor.md')), true);
     const agentsGuide = readFileSync(join(f.root, 'AGENTS.md'), 'utf8');
     assert.match(agentsGuide, /\*\*Activation guard\*\*:/);
+    assert.match(agentsGuide, /evolve --version/);
+    assert.doesNotMatch(agentsGuide, /evolve_workflow/);
     assert.match(agentsGuide, /`\.evolve\/skills\/`/);
 
     // Commit .evolve/skills, .evolve/agents, AGENTS.md, plus company custom & tracked skills in .agents/skills
@@ -1298,6 +982,18 @@ test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexiste
     assert.equal(byPath.get('.agents/skills/ew-odyssey')?.status, 'linked');
     assert.equal(existsSync(join(f.root, '.agents', 'skills', 'company-deploy', 'SKILL.md')), true);
 
+    // Mixed host agy still holds real copies (ew-knowledge / ew-impeccable / ew-swarm) alongside managed links:
+    // status MUST keep agy visible and explicit `update --host agy` MUST succeed without throwing!
+    const mixedStatus = f.runCli(['skill', 'status', '--scope', 'project', '--root', f.root]);
+    assert.ok(mixedStatus.targets.some(t => t.host === 'agy'));
+    const explicitAgyUpdate = f.runCli(['update', '--scope', 'project', '--host', 'agy', '--root', f.root]);
+    const agyUpdateTarget = explicitAgyUpdate.skills.targets.find(t => t.host === 'agy');
+    assert.ok(agyUpdateTarget);
+    assert.ok(agyUpdateTarget.kept.includes('ew-orchestrate'));
+    assert.ok(agyUpdateTarget.upgraded.includes('ew-impeccable'));
+    assert.equal(lstatSync(join(f.root, '.agents', 'skills', 'ew-orchestrate')).isSymbolicLink(), true);
+    assert.equal(existsSync(join(f.root, '.agents', 'skills', 'company-deploy', 'SKILL.md')), true);
+
     // Exclude patterns must be per-entry with no trailing slash and never hide parent .agents/skills
     const excludeText = readFileSync(linked.exclude_path, 'utf8');
     assert.match(excludeText, /# evolve:local-links:start/);
@@ -1311,7 +1007,8 @@ test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexiste
     assert.doesNotMatch(porcelain, /ew-orchestrate/);
     assert.doesNotMatch(porcelain, /ew-odyssey/);
 
-    // 3. Stale manifest record + per-entry links on claude must be ignored by skill status & evolve update
+    // 3. Stale manifest record + per-entry links on claude must be ignored by skill status & default evolve update,
+    //    while explicit `update --host claude` also completes without throwing.
     const claudeLinked = f.runCli(['skill', 'link', '--host', 'claude', '--root', f.root]);
     assert.equal(claudeLinked.mode, 'entries');
     assert.equal(lstatSync(join(f.root, '.claude', 'skills', 'ew-orchestrate')).isSymbolicLink(), true);
@@ -1333,11 +1030,15 @@ test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexiste
     assert.ok(status.targets.some(t => t.host === 'evolve'));
     assert.ok(!status.targets.some(t => t.host === 'claude'));
 
+    const explicitClaudeUpdate = f.runCli(['update', '--scope', 'project', '--host', 'claude', '--root', f.root]);
+    assert.equal(explicitClaudeUpdate.status, 'updated');
+    assert.equal(lstatSync(join(f.root, '.claude', 'skills', 'ew-orchestrate')).isSymbolicLink(), true);
+
     // Add a custom skill into .evolve/skills and remove it later to test dangling link pruning
     f.write('.evolve/skills/ew-temp-custom/SKILL.md', '---\nname: ew-temp-custom\n---\n# Temp\n');
     const refreshed = f.runCli(['skill', 'link', '--host', 'claude', '--root', f.root]);
     assert.equal(refreshed.entries.find(e => e.link_path === '.claude/skills/ew-temp-custom')?.status, 'linked');
-    rmSync(join(f.root, '.evolve', 'skills', 'ew-temp-custom'), { recursive: true, force: true });
+    rmSync(join(f.root, '.evolve', 'skills', 'ew-temp-custom'), { recursive: true, force: true, ...RM_RETRY_OPTIONS });
     const updated = f.runCli(['update', '--scope', 'project', '--root', f.root]);
     assert.ok(updated.skills.targets.some(t => t.host === 'evolve'));
     assert.ok(!updated.skills.targets.some(t => t.host === 'claude'));
@@ -1351,16 +1052,18 @@ test('evolve isolated layout, AGENTS.md CLI guard, per-entry merge link coexiste
 
     f.runCli(['skill', 'link', 'remove', '--host', 'agy', '--root', f.root]);
     assert.equal(existsSync(join(f.root, '.agents', 'skills', 'company-deploy', 'SKILL.md')), true);
-    assert.equal(existsSync(join(f.root, '.agents', 'skills', 'ew-impeccable', 'CUSTOM.txt')), true);
+    assert.equal(existsSync(join(f.root, '.agents', 'skills', 'ew-knowledge', 'SKILL.md')), true);
+    assert.equal(lstatSync(join(f.root, '.agents', 'skills', 'ew-knowledge')).isSymbolicLink(), false);
     assert.equal(existsSync(join(f.root, '.agents', 'skills', 'ew-odyssey')), false);
   } finally {
     f.cleanup();
   }
 });
 
-test('evolve skill link legacy dir-mode migration, multi-worktree shared prefs/exclude protection, and local git hooks', () => {
+test('evolve skill link legacy dir-mode migration, per-host modes, multi-worktree prefs/warnings, and local git hooks', () => {
   const f = bareGitRepo('evolve-link-worktree-');
   let wtPath;
+  let wtWarnPath;
   try {
     f.runCli(['skill', 'install', '--scope', 'project', '--host', 'evolve', '--yes', '--root', f.root]);
     f.git('add', '.evolve/skills', '.evolve/agents', 'AGENTS.md');
@@ -1380,6 +1083,18 @@ test('evolve skill link legacy dir-mode migration, multi-worktree shared prefs/e
     assert.ok(!migrated.excluded.includes('/.claude/skills'));
     assert.ok(migrated.excluded.includes('/.claude/skills/ew-orchestrate'));
 
+    // Per-host modes coexist cleanly across `evolve update` (claude=entries, agy=dir)
+    const dirAgy = f.runCli(['skill', 'link', '--host', 'agy', '--mode', 'dir', '--root', f.root]);
+    assert.equal(dirAgy.mode, 'dir');
+    const mixedModeUpdate = f.runCli(['update', '--scope', 'project', '--root', f.root]);
+    assert.ok(mixedModeUpdate.links);
+    assert.ok(mixedModeUpdate.links.warnings.every(w => /Developer Mode|hardlink/i.test(w)));
+    assert.equal(lstatSync(join(f.root, '.claude', 'skills')).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(f.root, '.claude', 'skills', 'ew-orchestrate')).isSymbolicLink(), true);
+    assert.equal(lstatSync(join(f.root, '.agents', 'skills')).isSymbolicLink(), true);
+    writeFileSync(join(f.root, '.agents', 'skills', 'ew-impeccable', 'CUSTOM.txt'), 'company local override\n', 'utf8');
+    f.runCli(['skill', 'link', 'remove', '--host', 'agy', '--root', f.root]);
+
     // 2. Create a second worktree via WorktreeManager -> auto-links using shared repo prefs!
     const manager = new WorktreeManager();
     const wt = manager.create(f.root, { name: 'wt-auto-link' });
@@ -1396,6 +1111,18 @@ test('evolve skill link legacy dir-mode migration, multi-worktree shared prefs/e
     assert.equal(zeroArg.entries.find(e => e.link_path === '.claude/skills/ew-orchestrate')?.status, 'linked');
     const syncedAll = f.runCli(['skill', 'link', '--all-worktrees', '--root', f.root]);
     assert.equal(syncedAll.worktrees?.length, 1);
+
+    // Actionable dir-mode conflict in a new worktree surfaces warning on WorktreeInfo instead of silent null
+    f.write('.codex/skills/team-skill/SKILL.md', '---\nname: team-skill\n---\n# Team\n');
+    f.git('add', '.codex/skills/team-skill/SKILL.md');
+    f.git('commit', '-qm', 'Add tracked codex skill');
+    f.runCli(['skill', 'link', '--host', 'codex', '--mode', 'dir', '--root', wtPath], wtPath);
+    const wtWarn = manager.create(f.root, { name: 'wt-link-warn' });
+    wtWarnPath = wtWarn.path;
+    assert.ok(wtWarn.warnings?.some(msg => /Refusing to link over Git-tracked path: \.codex\/skills/.test(msg)));
+    manager.remove(wtWarnPath, { force: true, deleteBranch: true, repoRoot: f.root });
+    wtWarnPath = undefined;
+    f.runCli(['skill', 'link', 'remove', '--host', 'codex', '--root', wtPath], wtPath);
 
     // 3. Optional local Git hooks (post-checkout + post-merge) with preservation & core.hooksPath respect
     const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: f.root, encoding: 'utf8' }).trim();
@@ -1426,11 +1153,13 @@ test('evolve skill link legacy dir-mode migration, multi-worktree shared prefs/e
     manager.remove(wtPath, { force: true, deleteBranch: true, repoRoot: f.root });
     wtPath = undefined;
   } finally {
-    if (wtPath && existsSync(wtPath)) {
-      try {
-        new WorktreeManager().remove(wtPath, { force: true, deleteBranch: true, repoRoot: f.root });
-      } catch {
-        // ignore cleanup error
+    for (const p of [wtWarnPath, wtPath]) {
+      if (p && existsSync(p)) {
+        try {
+          new WorktreeManager().remove(p, { force: true, deleteBranch: true, repoRoot: f.root });
+        } catch {
+          // ignore cleanup error
+        }
       }
     }
     f.cleanup();
@@ -1460,6 +1189,14 @@ test('evolve skill link tracks hardlinks, detects detached copies after atomic s
     const applied = f.runCli(['skill', 'link', '--host', 'claude', '--agent-fallback', 'hardlink', '--root', f.root]);
     assert.equal(applied.entries.find(e => e.link_path === '.claude/agents/workflow-executor.md')?.link_type, 'hardlink');
 
+    // Explicit `update --host claude` keeps managed hardlink intact without overwriting
+    const explicitUpdate = f.runCli(['update', '--scope', 'project', '--host', 'claude', '--root', f.root]);
+    assert.equal(explicitUpdate.status, 'updated');
+    assert.equal(
+      lstatSync(destAgent, { bigint: true }).ino,
+      lstatSync(srcAgent, { bigint: true }).ino,
+    );
+
     // Atomic replacement of source file detaches the hardlink
     const tmpSrc = join(f.root, '.evolve', 'agents', '.workflow-executor.tmp');
     writeFileSync(tmpSrc, readFileSync(srcAgent, 'utf8') + '\n<!-- updated -->\n', 'utf8');
@@ -1483,6 +1220,141 @@ test('evolve skill link tracks hardlinks, detects detached copies after atomic s
     const conflictRun = f.runCli(['skill', 'link', '--host', 'claude', '--agent-fallback', 'hardlink', '--root', f.root]);
     assert.equal(conflictRun.entries.find(e => e.link_path === '.claude/agents/workflow-executor.md')?.status, 'conflict');
     assert.equal(readFileSync(destAgent, 'utf8'), '# User local modification\n');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('OMP project install writes .omp/skills, puts Agents in .omp/agents and binds runs with new root precedence', () => {
+  const f = fixture('evolve-install-omp-native-');
+  try {
+    f.git('rm', '-rfq', 'skills');
+    f.git('commit', '-qm', 'Remove root skills directory for native OMP install');
+    const installed = f.evolve('skill', 'install', '--scope', 'project', '--host', 'omp', '--skill', 'ew-orchestrate', '--yes');
+    assert.equal(installed.host, 'omp');
+    assert.equal(installed.root, join(f.root, '.omp'));
+    assert.equal(installed.skills_dir, join(f.root, '.omp', 'skills'));
+    assert.equal(installed.agents_dir, join(f.root, '.omp', 'agents'));
+    assert.ok(existsSync(join(f.root, '.omp', 'skills', 'ew-orchestrate', 'SKILL.md')));
+    assert.ok(existsSync(join(f.root, '.omp', 'agents', 'workflow-planner.md')));
+    assert.equal(existsSync(join(f.root, '.omp', 'agent', 'agents')), false);
+    assert.equal(existsSync(join(f.root, 'skills', 'ew-orchestrate', 'SKILL.md')), false);
+    assert.match(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), /\.omp\/skills\//);
+
+    const status = f.evolve('skill', 'status', '--scope', 'project', '--host', 'omp');
+    const target = status.targets[0];
+    assert.equal(target.root, join(f.root, '.omp'));
+    assert.equal(target.skills_dir, join(f.root, '.omp', 'skills'));
+    assert.equal(target.agents_dir, join(f.root, '.omp', 'agents'));
+    assert.equal(target.manifest_recorded, true);
+    assert.equal(target.skills.find(item => item.name === 'ew-orchestrate').status, 'up_to_date');
+
+    f.git('add', '.omp', 'AGENTS.md');
+    f.git('commit', '-qm', 'Commit native OMP Skills');
+    const binding = f.evolve('skill', 'validate', 'ew-analyze');
+    assert.equal(binding.package_path, '.omp/skills/ew-orchestrate/steps/ew-analyze');
+    const opened = f.open('omp-native-bind', 'ew-analyze');
+    const run = f.next('omp-native-bind', opened.orchestration_revision);
+    assert.equal(run.skill_ref.package_path, '.omp/skills/ew-orchestrate/steps/ew-analyze');
+    readBound(f, 'omp-native-bind', run);
+
+    // 验证 projectSkillRoots 优先级：skills > .agents/skills > .omp/skills。
+    const agyInstall = f.evolve('skill', 'install', '--scope', 'project', '--host', 'agy', '--skill', 'ew-orchestrate', '--yes');
+    assert.equal(agyInstall.skills_dir, join(f.root, '.agents', 'skills'));
+    f.git('add', '.agents/skills');
+    f.git('commit', '-qm', 'Commit .agents/skills beside .omp/skills');
+    assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, '.agents/skills/ew-orchestrate/steps/ew-analyze');
+
+    const rootInstall = f.evolve('skill', 'install', '--scope', 'project', '--skill', 'ew-orchestrate', '--yes');
+    assert.equal(rootInstall.skills_dir, join(f.root, 'skills'));
+    f.git('add', 'skills');
+    f.git('commit', '-qm', 'Commit root skills beside .agents/skills and .omp/skills');
+    assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, 'skills/ew-orchestrate/steps/ew-analyze');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('evolve ignore check and apply manage repo root .gitignore rules without hiding OpenViking configs', () => {
+  const f = fixture('evolve-cli-ignore-');
+  try {
+    f.write('.gitignore', '/.evolve/\n/bin/\n');
+    const checked = f.evolve('ignore', 'check');
+    assert.equal(checked.schema_version, 'evolve-ignore/1.0');
+    assert.equal(checked.status, 'missing');
+    assert.ok(checked.missing.includes('/.evolve/*'));
+    assert.ok(checked.missing.includes('!/.evolve/openviking.json'));
+    assert.ok(checked.missing.includes('!/.evolve/skills/'));
+    assert.ok(checked.missing.includes('!/.evolve/agents/'));
+    assert.ok(checked.missing.includes('/.codegraph/'));
+    assert.deepEqual(checked.applied, []);
+    assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), '/.evolve/\n/bin/\n');
+
+    const applied = f.evolve('ignore');
+    assert.equal(applied.status, 'applied');
+    assert.deepEqual(applied.applied, checked.missing);
+    const runtime = ['.evolve/workflow.db', '.evolve/runs/session/report.md', '.evolve/ovcli.conf', '.agent-memory/index', '.codegraph/index'];
+    assert.deepEqual(
+      f.git(
+        'check-ignore',
+        '--no-index',
+        '--',
+        ...runtime,
+        '.evolve/openviking.json',
+        '.evolve/evolution.json',
+        '.evolve/skills/ew-orchestrate/SKILL.md',
+        '.evolve/agents/workflow-executor.md',
+      ).split('\n'),
+      runtime,
+    );
+
+    const repeated = f.evolve('ignore', 'apply');
+    assert.equal(repeated.status, 'up_to_date');
+    assert.deepEqual(repeated.missing, []);
+    assert.deepEqual(repeated.applied, []);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('skill status ignores CRLF/LF line-ending differences in installed Skills and Agents while still detecting real edits', () => {
+  const f = fixture('evolve-crlf-status-');
+  try {
+    f.git('rm', '-rfq', 'skills');
+    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
+    f.git('commit', '-qm', 'Remove root skills for CRLF status test');
+    f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--yes');
+
+    const convertTreeToCrlf = dir => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) convertTreeToCrlf(full);
+        else if (entry.isFile() && /\.(?:md|txt|json|ya?ml|mjs|js|py|sh)$/i.test(entry.name)) {
+          const text = readFileSync(full, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
+          writeFileSync(full, text, 'utf8');
+        }
+      }
+    };
+    convertTreeToCrlf(join(f.root, '.evolve', 'skills', 'ew-odyssey'));
+    const agentPath = join(f.root, '.evolve', 'agents', 'workflow-executor.md');
+    writeFileSync(agentPath, readFileSync(agentPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf8');
+
+    const crlfStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
+    assert.equal(crlfStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'up_to_date');
+    assert.equal(crlfStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'up_to_date');
+
+    // --upgrade 也不因纯 CRLF 差异误覆盖。
+    const upgraded = f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--upgrade', '--yes');
+    assert.ok(upgraded.kept.includes('ew-odyssey'));
+    assert.equal(upgraded.upgraded.includes('ew-odyssey'), false);
+
+    // 真实文本改动仍立刻检出 outdated。
+    const odysseyEntry = join(f.root, '.evolve', 'skills', 'ew-odyssey', 'SKILL.md');
+    writeFileSync(odysseyEntry, readFileSync(odysseyEntry, 'utf8') + '\r\n<!-- real edit -->\r\n', 'utf8');
+    writeFileSync(agentPath, readFileSync(agentPath, 'utf8') + '\r\n<!-- agent edit -->\r\n', 'utf8');
+    const editedStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
+    assert.equal(editedStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'outdated');
+    assert.equal(editedStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'outdated');
   } finally {
     f.cleanup();
   }
