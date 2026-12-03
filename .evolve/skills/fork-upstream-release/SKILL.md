@@ -13,7 +13,7 @@ version: 0.1.0
 
 ## 核心不变式
 
-- **分支归属顺序**：先在默认通用分支 `feat/openviking-integration` 开发、合入与验证，再合并到 `omp-plugin-integration`；OMP 分支只增改宿主身份、斜杠命令、工具桥接（`src/omp-cli-bridge.ts`）与对应测试。
+- **分支归属顺序**：先在默认通用分支 `feat/openviking-integration` 开发、合入与验证，再合并到 `omp-plugin-integration`；OMP 分支只增改宿主身份、斜杠命令、工具桥接（`src/omp/cli-bridge.ts`）与对应测试。
 - **双线 README 独立**：`feat/openviking-integration` 与 `omp-plugin-integration` 的 `README.md` 各自维护；通用分支不写入 OMP 插件分发内容，OMP 分支保留插件入口说明。
 - **严禁走上游 npm 发布**：本 fork 仅通过 GitHub Release 分发预编译包（`cli-v*` / `cli-latest` 与 `omp-v*` / `omp-latest`），禁止执行 `npm publish` 或推荐 `npm install -g self-evolving-workflow`。
 - **兼容边界与本地保留**：保持 OpenViking 适配收敛在适配层，不直接改写 `src/upstream/`；同步上游 `skills/` 时保留核心 Skill `description` 前缀的简短中文说明。
@@ -43,7 +43,7 @@ version: 0.1.0
 ### 3. 合入 `omp-plugin-integration` 并完成 OMP 适配
 
 1. 将 `feat/openviking-integration` 合并到 `omp-plugin-integration`（保留 OMP 分支独立的 `README.md` 与 `package.json` 中的 `omp` 入口）。
-2. 检查上游新增 CLI 子命令与行为：同步评估 `src/omp-cli-bridge.ts` 放行范围、OMP 斜杠命令（如 `/evolve-init` 子命令）及插件测试 `test/omp-plugin.test.mjs`。
+2. 检查上游新增 CLI 子命令与行为：同步评估 `src/omp/cli-bridge.ts` 放行范围、OMP 斜杠命令（如 `/evolve-init` 子命令）及插件测试 `test/omp-plugin.test.mjs`。
 3. 执行 `npm run build` 与 OMP 相关测试；确认工作区变更准确后提交。
 
 *Done when*：`omp-plugin-integration` 已合入通用分支并提交，构建与 `test/omp-plugin.test.mjs` 通过。

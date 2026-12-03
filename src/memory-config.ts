@@ -366,6 +366,10 @@ export function memoryModelSettings(root: string) {
   };
 }
 
+export function isMemoryModelConfigured(settings: Pick<ReturnType<typeof memoryModelSettings>, 'provider' | 'baseUrl' | 'model'>): boolean {
+  return settings.provider === 'omp' || Boolean(settings.baseUrl && settings.model);
+}
+
 export function parseMemoryHosts(value: string, allowNone = false): MemoryHost[] {
   if (value.toLowerCase() === 'all') return memoryHosts;
   if (allowNone && value.toLowerCase() === 'off') return [];

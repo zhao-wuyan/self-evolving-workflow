@@ -1353,7 +1353,9 @@ test('skill status ignores CRLF/LF line-ending differences in installed Skills a
     writeFileSync(odysseyEntry, readFileSync(odysseyEntry, 'utf8') + '\r\n<!-- real edit -->\r\n', 'utf8');
     writeFileSync(agentPath, readFileSync(agentPath, 'utf8') + '\r\n<!-- agent edit -->\r\n', 'utf8');
     const editedStatus = f.evolve('skill', 'status', '--scope', 'project', '--host', 'evolve');
-    assert.equal(editedStatus.targets[0].skills.find(item => item.name === 'ew-odyssey').status, 'outdated');
+    const editedOdyssey = editedStatus.targets[0].skills.find(item => item.name === 'ew-odyssey');
+    assert.equal(editedOdyssey.status, 'outdated');
+    assert.deepEqual(editedOdyssey.changed_files, ['SKILL.md']);
     assert.equal(editedStatus.targets[0].agents.find(item => item.name === 'workflow-executor').status, 'outdated');
   } finally {
     f.cleanup();

@@ -93,7 +93,7 @@ export function listChangedFiles(bundleDir: string, diskDir: string): string[] {
         const full = join(dir, entry.name);
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) walk(full, rel);
-        else if (entry.isFile()) map.set(rel, createHash('sha256').update(readFileSync(full)).digest('hex'));
+        else if (entry.isFile()) map.set(rel, createHash('sha256').update(normalizeTextBytesForHash(readFileSync(full), rel)).digest('hex'));
       }
     };
     if (existsSync(rootDir)) walk(rootDir, '');

@@ -13,7 +13,7 @@ import { type KnowledgeInput, type KnowledgeMutationOptions, type KnowledgeStore
 import { lintKnowledge, renderKbLintCompact } from '../knowledge-lint.js';
 import { validateKnowledgeReads, type KnowledgeQueryItem, type KnowledgeReads } from '../knowledge-reads.js';
 import {
-  configureMemory, inspectMemoryHooks, installCodexMemoryHook, memoryModelSettings, parseMemoryHosts,
+  configureMemory, inspectMemoryHooks, installCodexMemoryHook, isMemoryModelConfigured, memoryModelSettings, parseMemoryHosts,
 } from '../memory-config.js';
 import { handleMemoryHook, handleSessionStartHook, memoryHookTarget, readHostConversationMessages, readMemoryConversation, syncMemoryHost } from '../memory-history.js';
 import {
@@ -263,7 +263,7 @@ async function handleKbCrud(env: KnowledgeCliEnv): Promise<void> {
 async function handleKbDoctor(env: KnowledgeCliEnv): Promise<void> {
   const { values, root, modelClient, openMemory, print } = env;
   const settings = memoryModelSettings(root);
-  const configured = Boolean(settings.baseUrl && settings.model);
+  const configured = isMemoryModelConfigured(settings);
   let probe: { ok: boolean; error?: string } | undefined;
   if (values.llm) {
     try {
@@ -629,7 +629,7 @@ export async function handleKbCommand(env: KnowledgeCliEnv): Promise<boolean> {
     if (hosts.length !== 1) throw new InputError('Choose one host for the hook');
     const result = handleSessionStartHook(hosts[0], hookInput, { root });
     const settings = memoryModelSettings(root);
-    const closeouts = Boolean(settings.baseUrl && settings.model && hasPendingNativeCloseouts(root));
+    const closeouts = Boolean(isMemoryModelConfigured(settings) && hasPendingNativeCloseouts(root));
     if (hasPendingMemoryHookJobs(root) || closeouts) await startMemoryHookWorker(root, closeouts);
     print(result);
     return true;

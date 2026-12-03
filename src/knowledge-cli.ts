@@ -49,7 +49,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
 
   const isHookCommand = command === 'kb' && ['codex-hook', 'host-hook', 'session-start-hook'].includes(action ?? '');
   const hookInput: unknown = isHookCommand ? await readMemoryHookInput() : undefined;
-  const rawRoot = values['root-b64'] !== undefined
+  const rawRoot = isHookCommand && values['root-b64'] !== undefined
     ? Buffer.from(values['root-b64'], 'base64url').toString('utf8') : values.root ?? '.';
   const root = isHookCommand ? resolveHookRoot(rawRoot, hookInput) : resolve(rawRoot);
   if (!root) return print(action === 'host-hook' && values.host === 'agy' ? { decision: 'stop' } : {});
