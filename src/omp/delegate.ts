@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { InputError } from './common.js';
-import { WorkflowStore, workflowId } from './workflow-runtime.js';
-import type { OmpWorkerRequest } from './omp-worker.js';
+import { InputError } from '../common.js';
+import { WorkflowStore, workflowId } from '../workflow-runtime.js';
+import type { OmpWorkerRequest } from './worker.js';
 
 interface OmpDelegateOptions {
   model?: string; role?: string; session?: string; run?: string; timeout?: string;
@@ -62,7 +62,7 @@ async function runOmp(cwd: string, request: OmpWorkerRequest, timeoutMs: number)
       'opencode', 'cursor', 'windsurf', 'vscode', 'mcp-json', 'agent-plugins'],
     mcp: { enableProjectConfig: false },
   }));
-  const worker = fileURLToPath(new URL(request.mode === 'memory' ? './omp-model-worker.js' : './omp-worker.js', import.meta.url));
+  const worker = fileURLToPath(new URL(request.mode === 'memory' ? './model-worker.js' : './worker.js', import.meta.url));
   const resolved = commandFor(['-p', '--mode', 'json', '--no-session', '--no-tools', '--no-lsp',
     '--no-skills', '--no-rules', '--no-context-files', '--no-title', '--model', request.model, '--config', overlay, '--trusted-extension', worker]);
   let abortReason: Error | undefined;

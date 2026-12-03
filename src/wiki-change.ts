@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { stringify } from 'yaml';
 import {
-  InputError, LEGACY_AGENT_MEMORY_DIR, NotFoundError, openDb,
-  requireText, resolveEvolveStorage, transaction,
+  InputError, LEGACY_AGENT_MEMORY_DIR, NotFoundError, RM_RETRY_OPTIONS, openDb,
+  renameWithRetry, requireText, resolveEvolveStorage, stripBom, transaction,
 } from './common.js';
 import { parseFrontmatter } from './upstream/frontmatter.js';
 import { unionSources } from './upstream/merge.js';
 import { readWikiEntryMetadata } from './wiki-entry.js';
-import type { Wiki } from './wiki.js';
+import type { WikiIndexTarget } from './wiki-pages.js';
 import type { WikiApproval } from './openviking/types.js';
 
 type Operation = 'create' | 'update' | 'promote' | 'retire';
@@ -42,7 +42,7 @@ function object(value: unknown, name: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function entryPath(wiki: Wiki, id: string): string {
+function entryPath(wiki: WikiIndexTarget, id: string): string {
   if (!/^entries\/[a-z0-9][a-z0-9_-]*$/.test(id) || /^entries\/(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(id)) {
     throw new InputError('Expected an exact portable Wiki entry ID such as entries/preflight');
   }
@@ -70,7 +70,7 @@ export function closeoutDbPath(root: string): string {
   return resolveEvolveStorage(root, ['closeout.db'], join(resolve(root), LEGACY_AGENT_MEMORY_DIR, 'closeout.db'));
 }
 
-function openChanges(wiki: Wiki) {
+function openChanges(wiki: WikiIndexTarget) {
   const path = closeoutDbPath(wiki.root);
   mkdirSync(dirname(path), { recursive: true });
   const db = openDb(path);
@@ -161,7 +161,7 @@ function parseDraft(value: unknown): ChangeDraft {
   };
 }
 
-export function proposeWikiChange(wiki: Wiki, value: unknown, evidence: readonly string[], candidate?: {
+export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidence: readonly string[], candidate?: {
   closeout: string; id: string; sources: readonly string[]; related: string[];
 }) {
   const draft = parseDraft(value);
@@ -240,7 +240,7 @@ export function proposeWikiChange(wiki: Wiki, value: unknown, evidence: readonly
   }
 }
 
-function saveChange(wiki: Wiki, db: DatabaseSync, change: Change, before: string | null) {
+function saveChange(wiki: WikiIndexTarget, db: DatabaseSync, change: Change, before: string | null) {
   const payload = JSON.stringify(change);
   const id = hash(payload);
   const previous = db.prepare('SELECT * FROM wiki_changes WHERE id = ?').get(id);
@@ -257,7 +257,7 @@ function saveChange(wiki: Wiki, db: DatabaseSync, change: Change, before: string
   return preview(id, change, 'pending');
 }
 
-export function proposeWikiSnapshot(wiki: Wiki, input: { entry: string; content: string; approval: WikiApproval }, evidence: readonly string[]) {
+export function proposeWikiSnapshot(wiki: WikiIndexTarget, input: { entry: string; content: string; approval: WikiApproval }, evidence: readonly string[]) {
   if (hash(input.approval.payload_json) !== exactChangeId(input.approval.id)) throw new InputError('OPENVIKING_WIKI_UNAPPROVED');
   const approval = object(JSON.parse(input.approval.payload_json), 'Wiki snapshot approval');
   if (approval.entry !== input.entry || approval.after !== input.content || !['create', 'update', 'promote', 'retire'].includes(String(approval.operation)) ||
@@ -276,7 +276,7 @@ export function proposeWikiSnapshot(wiki: Wiki, input: { entry: string; content:
   } finally { db.close(); }
 }
 
-function assertUniqueContent(wiki: Wiki, entry: string, after: string): void {
+function assertUniqueContent(wiki: WikiIndexTarget, entry: string, after: string): void {
   const matches = wiki.getEntriesByExactBody(parseFrontmatter(after).body).filter(page => page.id !== entry);
   if (matches.length > 0) {
     throw new InputError(`Wiki content already matches ${matches.map(page => page.id).join(', ')}; review the existing entries`);
@@ -289,13 +289,13 @@ function writeChange(path: string, change: Change): void {
   try {
     writeFileSync(temporary, change.after, { encoding: 'utf8', flag: 'wx' });
     if (change.before === null) linkSync(temporary, path);
-    else renameSync(temporary, path);
+    else renameWithRetry(temporary, path);
   } finally {
-    rmSync(temporary, { force: true });
+    rmSync(temporary, { force: true, ...RM_RETRY_OPTIONS });
   }
 }
 
-export function applyWikiChange(wiki: Wiki, id: string) {
+export function applyWikiChange(wiki: WikiIndexTarget, id: string) {
   exactChangeId(id);
   const db = openChanges(wiki);
   try {
@@ -321,7 +321,7 @@ export function applyWikiChange(wiki: Wiki, id: string) {
   }
 }
 
-export function listWikiChanges(wiki: Wiki, selection?: { id?: string; entry?: string }) {
+export function listWikiChanges(wiki: WikiIndexTarget, selection?: { id?: string; entry?: string }) {
   if (selection?.id) exactChangeId(selection.id);
   if (selection?.entry) entryPath(wiki, selection.entry);
   const path = closeoutDbPath(wiki.root);
@@ -344,15 +344,15 @@ export function listWikiChanges(wiki: Wiki, selection?: { id?: string; entry?: s
 /**
  * 删除受管 Wiki 条目文件并刷新索引；受锁保护条目拒绝删除。
  */
-export function deleteWikiEntry(wiki: Wiki, entryId: string): { deleted: boolean; id: string; path?: string } {
+export function deleteWikiEntry(wiki: WikiIndexTarget, entryId: string): { deleted: boolean; id: string; path?: string } {
   const path = entryPath(wiki, entryId);
   const content = readEntry(path);
   if (content === null) return { deleted: false, id: entryId };
-  const parsed = parseFrontmatter(content.replace(/^\uFEFF/, ''));
+  const parsed = parseFrontmatter(stripBom(content));
   if (parsed.frontmatter.locked === true) {
     throw new InputError(`Wiki entry is locked: ${entryId}`);
   }
-  rmSync(path, { force: true });
+  rmSync(path, { force: true, ...RM_RETRY_OPTIONS });
   if (existsSync(join(wiki.root, 'wiki'))) {
     wiki.build();
   }

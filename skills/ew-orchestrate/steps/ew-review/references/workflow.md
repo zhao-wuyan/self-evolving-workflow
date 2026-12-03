@@ -39,7 +39,7 @@ Run the **Spec** and **Standards** reviewers in parallel (`workflow-reviewer` / 
 
 For an independent cross-model check, explicitly select an authorized model different from the original model and optionally run:
 `evolve agent exec "<review prompt with target pointers>" --to codex --mode analysis --session <session> --run <run>`
-(or `--to agy --mode analysis` without `--session`/`--run` for an unbound second opinion; for OMP use `--to omp --mode analysis --model <authorized-selector> --session <session> --run <run>` with the same prompt — OMP is a one-shot restricted worker). Explicitly resolve the authorized second-opinion model on each host before claiming cross-model independence. Same-model children are another perspective, not independent-model verification; apply the [host contract](../../../SKILL.md#omp-native-delegation-and-strict-cli-analysis).
+(or `--to agy --mode analysis` without `--session`/`--run` for an unbound second opinion; for OMP use `--to omp --mode analysis --model <authorized-selector> --session <session> --run <run>` with the same prompt — OMP is a one-shot restricted worker). Explicitly resolve the authorized second-opinion model on each host before claiming cross-model independence. Same-model children are another perspective, not independent-model verification; apply the host contract (`ew-orchestrate/SKILL.md#omp-native-delegation-and-strict-cli-analysis`).
 
 ### Axis A: Spec Reviewer (Requirements Fidelity & Scope Creep)
 

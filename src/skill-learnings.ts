@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { InputError } from './common.js';
 import { learningIndex, listSkillLearnings, type SkillLearning } from './skill-addition.js';
-import { readEvolveSessions, runOutcome } from './workflow-runtime.js';
+import { readEvolveSessions, runOutcome } from './runtime/session-queries.js';
 
 /** learning 数量超过阈值时，应把它们整合进 Skill 正文而不是继续追加。 */
 export const LEARNING_LIMITS = { inline: 3, total: 8 } as const;
@@ -45,8 +45,8 @@ export function readSkillLearnings(entry: string) {
  * 统计是相关性而非因果：仅用于提示 retire / consolidate 候选，不自动修改 Skill。
  */
 export function skillLearningUsage(root: string, entry: string) {
-  const top = realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim());
-  const entryPath = relative(top, realpathSync(resolve(root, entry))).replaceAll('\\', '/');
+  const top = realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim());
+  const entryPath = relative(top, realpathSync.native(resolve(root, entry))).replaceAll('\\', '/');
   if (!entryPath.endsWith('/SKILL.md') || entryPath.startsWith('..')) throw new InputError('Expected a project Skill package entry');
   const packagePath = dirname(entryPath);
   const learnings = readSkillLearnings(resolve(top, entryPath));

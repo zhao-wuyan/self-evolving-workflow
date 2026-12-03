@@ -79,7 +79,7 @@ evolve --help
 
 | 范围与宿主 | 命令 | Skill 安装位置 | 引导文件 |
 | --- | --- | --- | --- |
-| 当前项目（Evolve 隔离布局，推荐团队仓库） | `evolve skill install --scope project --host evolve --yes` | `.evolve/skills/`（及 `.evolve/agents/`） | `AGENTS.md` |
+| 当前项目（团队隔离，推荐） | `evolve skill install --scope project --host evolve --yes` | `.evolve/skills/`（及 `.evolve/agents/`） | `AGENTS.md` |
 | 当前项目（Codex CLI） | `evolve skill install --scope project --host codex --yes` | `.codex/skills/` | `AGENTS.md` |
 | 当前项目（Claude Code） | `evolve skill install --scope project --host claude --yes` | `.claude/skills/` | `CLAUDE.md` |
 | 当前项目（Antigravity） | `evolve skill install --scope project --host agy --yes` | `.agents/skills/` | `AGENTS.md` |
@@ -101,7 +101,7 @@ evolve --help
   evolve skill install [包名...] [--host codex|claude|agy|omp|all]
   ```
 
-- **团队隔离布局与本机软链接（`evolve skill link`）**：当团队其他成员未安装 Evolve，或项目 `.claude/skills/`、`.agents/skills/` 已存在自定义 Skill 时，推荐用 `--host evolve` 将资产安装到 `.evolve/skills/` 与 `.evolve/agents/`（`AGENTS.md` 受管规则已内置无 CLI 激活守卫），本地按需建立受管子项软链接：
+- **团队隔离布局与本机软链接（`evolve skill link`）**：当团队其他成员未安装 Evolve，或项目 `.claude/skills/`、`.agents/skills/` 已存在自定义 Skill 时，推荐用 `--host evolve` 安装到 `.evolve/skills/` 与 `.evolve/agents/`（`AGENTS.md` 受管规则已内置无 CLI 静默激活守卫），本地按需建立受管子项软链接：
 
   ```sh
   evolve skill link --host agy                  # 默认 --mode entries：逐项链接并写入 .git/info/exclude，与已有 skill 共存

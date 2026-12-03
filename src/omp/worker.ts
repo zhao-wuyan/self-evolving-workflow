@@ -1,9 +1,9 @@
-import { openKnowledgeSources } from './knowledge-sources.js';
-import { knowledgeToolDefinitions, prepareKnowledgeTool, runKnowledgeAccess } from './workflow-knowledge-tools.js';
-import { WorkflowStore } from './workflow-runtime.js';
+import { openKnowledgeSources } from '../knowledge-sources.js';
+import { knowledgeToolDefinitions, prepareKnowledgeTool, runKnowledgeAccess } from '../workflow-knowledge-tools.js';
+import { WorkflowStore } from '../workflow-runtime.js';
 import { executeOmpSession, type OmpWorkerRequest, type WorkerSdk, type RunConnection, type ToolResult, type WorkerTool,
-  type OmpExtensionApi } from './omp-model-worker.js';
-export { type OmpWorkerRequest } from './omp-model-worker.js';
+  type OmpExtensionApi } from './model-worker.js';
+export { type OmpWorkerRequest } from './model-worker.js';
 
 export async function executeOmpWorker(request: OmpWorkerRequest, context: { cwd: string; modelRegistry?: unknown }, sdk: WorkerSdk) {
   return executeOmpSession(request, context, sdk, connectRun);

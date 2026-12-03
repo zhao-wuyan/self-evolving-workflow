@@ -1,9 +1,11 @@
 import { evolvePath, InputError } from './common.js';
 import { harvestCompletion, readHarvest } from './closeout.js';
 import { tryMemoryFileLock, releaseMemoryFileLock } from './memory-file-lock.js';
-import { readNativeCloseoutJobs, updateNativeCloseoutJob, type NativeCloseoutJob } from './workflow-runtime.js';
+import { readNativeCloseoutJobs, updateNativeCloseoutJob, type NativeCloseoutJob } from './runtime/session-queries.js';
 import { Wiki } from './wiki.js';
 import type { LlmClient } from './upstream/llm.js';
+
+const MAX_AUTO_CLOSEOUT_ATTEMPTS = 5;
 
 export function nativeCloseoutStatus(root: string) {
   return readNativeCloseoutJobs(root).map(({ receipt, ...job }) => ({
@@ -12,7 +14,9 @@ export function nativeCloseoutStatus(root: string) {
 }
 
 export function hasPendingNativeCloseouts(root: string) {
-  return readNativeCloseoutJobs(root).some(job => job.state === 'pending' || job.state === 'running');
+  return readNativeCloseoutJobs(root).some(
+    job => (job.state === 'pending' || job.state === 'running') && job.attempts < MAX_AUTO_CLOSEOUT_ATTEMPTS,
+  );
 }
 
 /** Same receipt and same destination for every retry. The worker never approves a Wiki/Skill change. */
@@ -42,7 +46,10 @@ export async function processNativeCloseout(root: string, session: string, model
 }
 
 export async function drainNativeCloseouts(root: string, model: () => LlmClient, retryFailed = false) {
-  const eligible = (job: NativeCloseoutJob) => job.state === 'pending' || job.state === 'running' || (retryFailed && job.state === 'failed');
+  const eligible = (job: NativeCloseoutJob) =>
+    retryFailed
+      ? job.state === 'pending' || job.state === 'running' || job.state === 'failed'
+      : (job.state === 'pending' || job.state === 'running') && job.attempts < MAX_AUTO_CLOSEOUT_ATTEMPTS;
   const results: Array<{ session_id: string; receipt_id: string; candidates: number; replayed: boolean }> = [];
   const errors: Array<{ session_id: string; receipt_id: string; error: string }> = [];
   if (!readNativeCloseoutJobs(root).some(eligible)) return { results, errors, already_running: false };

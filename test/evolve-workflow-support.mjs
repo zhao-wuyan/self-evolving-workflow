@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RM_RETRY_OPTIONS } from '../dist/common.js';
 import { WorkflowStore } from '../dist/workflow-runtime.js';
 
 export const cli = fileURLToPath(new URL('../dist/workflow-cli.js', import.meta.url));
@@ -18,7 +19,7 @@ function registerTemplateCleanup() {
   exitHookRegistered = true;
   process.once('exit', () => {
     for (const dir of templateCache.values()) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
     }
     templateCache.clear();
   });
@@ -73,7 +74,7 @@ function makeFixtureApi(root) {
     writeFileSync(filename, JSON.stringify({ ...body, _meta: { kind, schema, role, alias } }) + '\n');
   };
   return { root, env, sentinel, run, git, evolve, agent, write, open, status, fence, next, finish, sealSession, saveArtifact,
-    cleanup: () => rmSync(root, { recursive: true, force: true }) };
+    cleanup: () => rmSync(root, { recursive: true, force: true, ...RM_RETRY_OPTIONS }) };
 }
 
 export function cachedTemplate(key, build) {
@@ -83,10 +84,10 @@ export function cachedTemplate(key, build) {
     template = mkdtempSync(join(canonicalTmp, 'evolve-template-'));
     try {
       build(makeFixtureApi(template));
-      rmSync(join(template, 'bin'), { recursive: true, force: true });
-      rmSync(join(template, '.fixture-home'), { recursive: true, force: true });
+      rmSync(join(template, 'bin'), { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+      rmSync(join(template, '.fixture-home'), { recursive: true, force: true, ...RM_RETRY_OPTIONS });
     } catch (error) {
-      rmSync(template, { recursive: true, force: true });
+      rmSync(template, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
       throw error;
     }
     templateCache.set(key, template);
@@ -98,9 +99,15 @@ export function cloneTemplateFixture(prefix, template) {
   const root = mkdtempSync(join(canonicalTmp, prefix));
   try {
     cpSync(template, root, { recursive: true });
+    const manifestPath = join(root, '.evolve', 'install-manifest.json');
+    if (existsSync(manifestPath)) {
+      const oldJsonRoot = JSON.stringify(template).slice(1, -1);
+      const newJsonRoot = JSON.stringify(root).slice(1, -1);
+      writeFileSync(manifestPath, readFileSync(manifestPath, 'utf8').replaceAll(oldJsonRoot, newJsonRoot), 'utf8');
+    }
     return makeFixtureApi(root);
   } catch (error) {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
     throw error;
   }
 }

@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { delegateOmp, delegateOmpModel } from '../dist/workflow-delegate.js';
-import { executeOmpWorker } from '../dist/omp-worker.js';
+import { delegateOmp, delegateOmpModel } from '../dist/omp/delegate.js';
+import { executeOmpWorker } from '../dist/omp/worker.js';
 import { fixture } from './evolve-workflow-support.mjs';
 
 const cli = fileURLToPath(new URL('../dist/workflow-cli.js', import.meta.url));
@@ -70,7 +70,7 @@ test('OMP cancellation returns failure and terminates its owned worker', { timeo
   `);
   const runner = join(root, 'cancel.mjs');
   // IPC 在 Windows/POSIX 都可用，触发与终端 SIGINT 相同的取消监听器。
-  writeFileSync(runner, `import {delegateOmp} from ${JSON.stringify(new URL('../dist/workflow-delegate.js', import.meta.url).href)};
+  writeFileSync(runner, `import {delegateOmp} from ${JSON.stringify(new URL('../dist/omp/delegate.js', import.meta.url).href)};
     process.on('message',()=>process.emit('SIGINT'));
     try{await delegateOmp(process.cwd(),process.cwd(),'Review','analysis',{});process.exitCode=9}
     catch(e){console.error(e.message);process.exitCode=1}

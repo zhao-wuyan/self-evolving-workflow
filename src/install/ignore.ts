@@ -1,8 +1,8 @@
 import { appendFileSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ignore from 'ignore';
-import { InputError } from './common.js';
-import { gitText } from './openviking/git.js';
+import { InputError } from '../common.js';
+import { gitText } from '../openviking/git.js';
 
 const directories = ['.evolve/', '.agent-memory/', '.codegraph/'];
 const projectConfiguration = [

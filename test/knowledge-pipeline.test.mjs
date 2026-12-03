@@ -10,8 +10,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DatabaseSync } from '../dist/common.js';
+import { DatabaseSync, openDb, transaction } from '../dist/common.js';
 import { MemoryStore, defaultMemoryDbPath } from '../dist/memory.js';
+import { readMemoryHookJobs } from '../dist/memory-hook-jobs.js';
+import { readReminders, recordConversationSignals } from '../dist/memory-reminders.js';
+import { Wiki } from '../dist/wiki.js';
 import { WorkflowStore, readNativeCloseoutJobs, readEvolveSessions, workflowDbPath } from '../dist/workflow-runtime.js';
 import { drainNativeCloseouts, processNativeCloseout } from '../dist/native-closeout.js';
 import { KnowledgeReads, validateKnowledgeReads } from '../dist/knowledge-reads.js';
@@ -201,4 +204,67 @@ test('history semantic cursor is independent and retries unchanged failed conten
   await collectHistorySignals({ ...opts, sources: ['llm'], llm: model });
   assert.equal(calls, 1);
   assert.ok(inspectMemoryHooks(root).every(host => typeof host.configuration_current === 'boolean'));
+});
+
+test('R4 fixes: nested savepoints, not_applicable feedback parity, corrupt job/reminder isolation, and expanded project reminders', async t => {
+  const root = temp(t);
+  const db = openDb(':memory:');
+  db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY) STRICT;');
+  transaction(db, () => {
+    db.prepare('INSERT INTO items VALUES (1)').run();
+    assert.throws(() => transaction(db, () => {
+      db.prepare('INSERT INTO items VALUES (2)').run();
+      throw new Error('inner rollback');
+    }), /inner rollback/);
+    db.prepare('INSERT INTO items VALUES (3)').run();
+  });
+  const rows = db.prepare('SELECT id FROM items ORDER BY id').all().map(r => r.id);
+  assert.deepEqual(rows, [1, 3]);
+  db.close();
+
+  // OBS-01: not_applicable updates timestamp without incrementing ineffectiveCount
+  const mem = new MemoryStore(defaultMemoryDbPath(root));
+  await mem.put({ id: 'm-na', content: 'Check SQLite savepoint cleanup.' });
+  mem.recordFeedback('m-na', 'not_applicable');
+  const mUsage = mem.getUsage('m-na');
+  assert.equal(mUsage?.ineffectiveCount ?? 0, 0);
+  assert.ok(mUsage?.lastFeedbackAt);
+  mem.close();
+
+  mkdirSync(join(root, 'wiki', 'entries'), { recursive: true });
+  writeFileSync(join(root, 'wiki', 'entries', 'rule.md'), '---\nid: entries/rule\ntitle: Rule\nmode: reference\nstatus: active\nscope: [project]\nsources: [r4-test]\n---\n\nAlways savepoint.\n');
+  const wiki = new Wiki(root);
+  wiki.build();
+  wiki.recordFeedback('entries/rule', 'not_applicable');
+  const wUsage = wiki.getUsage('entries/rule');
+  assert.equal(wUsage?.ineffectiveCount ?? 0, 0);
+  assert.ok(wUsage?.lastFeedbackAt);
+
+  // REL-08 & OBS-15: corrupt hook job / reminder does not brick store; completed unharvested sessions expand <id>/<project-id>
+  mkdirSync(join(root, '.evolve', 'hook-jobs'), { recursive: true });
+  writeFileSync(join(root, '.evolve', 'hook-jobs', 'a'.repeat(64) + '.json'), '{not-valid-json');
+  assert.deepEqual(readMemoryHookJobs(root), []);
+
+  writeFileSync(join(root, '.evolve', 'pending-reminders.json'), '{broken');
+  assert.deepEqual(readReminders(root), []);
+
+  const reminders = recordConversationSignals(root, {
+    host: 'codex',
+    session: 'sess-rem',
+    messages: [{ id: 'u1', role: 'user', timestamp: '2026-12-01T00:00:00Z', content: '不对，这里漏掉了关键校验。' }],
+  });
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].recommended_command, /evolve kb harvest conversation sess-rem --host codex --project <project-id>/);
+
+  const unharvestedStore = new WorkflowStore(root);
+  unharvestedStore.open('sess-unharvested', 'Check unharvested reminder expansion', 'Done', [
+    { id: 'd1', command: '', args: [], kind: 'decision', decision_ref: 'gate-1' },
+  ], { actor: 'test' });
+  unharvestedStore.decide('sess-unharvested', 'gate-1', 'proceed', 'ok', { actor: 'test', evidence: ['test:ok'] });
+  unharvestedStore.completeSession('sess-unharvested', { actor: 'test', requestId: 'complete-unharvested' }, 'fixture-proj');
+  const { buildSessionStartNotice } = await import('../dist/memory-reminders.js');
+  const startNotice = buildSessionStartNotice(root, 'codex');
+  assert.ok(startNotice);
+  assert.doesNotMatch(startNotice, /harvest session <id>|--project <project-id>.*harvest session/);
+  assert.match(startNotice, /evolve kb harvest session sess-unharvested --project "fixture-proj"/);
 });
