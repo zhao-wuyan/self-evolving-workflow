@@ -2,7 +2,7 @@ import { appendFileSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ignore from 'ignore';
 import { InputError } from '../common.js';
-import { gitText } from '../openviking/git.js';
+import { runGit } from './link-git.js';
 
 const directories = ['.evolve/', '.agent-memory/', '.codegraph/'];
 const projectConfiguration = [
@@ -49,7 +49,7 @@ export const ignoreHelp = [
 ].join('\n');
 
 export function manageEvolveIgnore(cwd: string, action: IgnoreAction = 'apply'): EvolveIgnoreResult {
-  const root = gitText(cwd, ['rev-parse', '--show-toplevel']);
+  const root = runGit(cwd, ['rev-parse', '--show-toplevel']);
   const path = join(root, '.gitignore');
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat && !stat.isFile()) throw new InputError('仓库根 .gitignore 不是普通文件，未修改。');
@@ -60,7 +60,7 @@ export function manageEvolveIgnore(cwd: string, action: IgnoreAction = 'apply'):
       evolveRuntimeExamples.some(file => !matcher.ignores(file))) {
     missing.unshift('!/.evolve/', '/.evolve/*', ...projectConfiguration.map(file => `!/${file}`));
   }
-  const indexed = gitText(root, ['ls-files', '-z', '--', ...directories]).split('\0');
+  const indexed = runGit(root, ['ls-files', '-z', '--', ...directories]).split('\0');
   const tracked = directories.filter(dir => indexed.some(file => file.startsWith(dir) && !isAllowedProjectEntry(file)));
   const applied = missing.length && action === 'apply' ? [...missing] : [];
   if (applied.length) {

@@ -101,10 +101,10 @@ export async function handleSessionOrRunCommand(
         // Completion and the immutable outbox commit before any model work.
         // Failure to dispatch cannot roll back a completed task.
         try {
-          const { memoryModelSettings } = await import('../memory-config.js');
+          const { isMemoryModelConfigured, memoryModelSettings } = await import('../memory-config.js');
           const { startMemoryHookWorker } = await import('../memory-hook-jobs.js');
           const settings = memoryModelSettings(root);
-          if (settings.provider === 'omp' || (settings.baseUrl && settings.model)) await startMemoryHookWorker(root, true);
+          if (isMemoryModelConfigured(settings)) await startMemoryHookWorker(root, true);
         } catch (error) {
           console.warn('Knowledge closeout queued; worker dispatch failed: ' + (error instanceof Error ? error.message : String(error)));
         }

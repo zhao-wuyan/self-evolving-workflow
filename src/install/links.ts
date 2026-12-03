@@ -5,7 +5,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { InputError, RM_RETRY_OPTIONS, renameWithRetry, sha256Hex } from '../common.js';
-import { directorySha256, hasNestedSymlink } from './fs-sync.js';
+import { directorySha256, hasNestedSymlink, normalizeTextBytesForHash } from './fs-sync.js';
 import {
   isPathTracked,
   isRegularDirectory,
@@ -94,6 +94,10 @@ const hardlinkDrawbackNote = [
   'Enable Windows Developer Mode, or re-run with `--agent-fallback hardlink` to use NTFS hardlinks.',
   'Hardlink drawbacks: atomic updates (`evolve update` / `git pull` / editor save-rename) detach hardlinks into stale copies until re-linked; hardlinks look like regular files and cannot cross drives.',
 ].join(' ');
+
+function agentFileSha256(filePath: string): string {
+  return sha256Hex(normalizeTextBytesForHash(readFileSync(filePath), filePath));
+}
 
 export const linkHostTargets: Readonly<Record<LinkHost, { skills: string; agents?: string; agentsNote?: string }>> = {
   agy: { skills: '.agents/skills', agents: '.agents/agents' },
@@ -659,7 +663,7 @@ function removeContainerEntries(
         continue;
       }
       if (recorded) {
-        const diskHash = sha256Hex(readFileSync(entryAbs));
+        const diskHash = agentFileSha256(entryAbs);
         if (diskHash === recorded.sha256) {
           safeUnlinkHardlink(entryAbs, itemSourceAbs);
           delete ctx.worktreeState.hardlinks[entryRel];
@@ -722,7 +726,7 @@ function pruneDanglingManagedEntries(
       });
     } else if (kind === 'agents' && ctx.worktreeState.hardlinks[entryRel] && !diskEntry.isSymbolicLink() && diskEntry.isFile()) {
       const recorded = ctx.worktreeState.hardlinks[entryRel];
-      if (sha256Hex(readFileSync(entryAbs)) === recorded.sha256) {
+      if (agentFileSha256(entryAbs) === recorded.sha256) {
         safeUnlinkHardlink(entryAbs, null);
         delete ctx.worktreeState.hardlinks[entryRel];
         ctx.markStateDirty();
@@ -777,7 +781,7 @@ function applySingleEntry(
     if (kind === 'agents' && sameInode(entryAbs, itemSourceAbs)) {
       ctx.worktreeState.hardlinks[entryRel] = {
         target: itemSourceRel,
-        sha256: sha256Hex(readFileSync(itemSourceAbs)),
+        sha256: agentFileSha256(itemSourceAbs),
         host,
         kind: 'agents',
         created_at: ctx.worktreeState.hardlinks[entryRel]?.created_at ?? new Date().toISOString(),
@@ -855,8 +859,8 @@ function applySingleEntry(
       ctx.warnings.push(`Conflict at ${entryRel}: existing non-file path.`);
       return;
     }
-    const diskHash = sha256Hex(readFileSync(entryAbs));
-    const sourceHash = sha256Hex(readFileSync(itemSourceAbs));
+    const diskHash = agentFileSha256(entryAbs);
+    const sourceHash = agentFileSha256(itemSourceAbs);
     const manifestHash = recordedManifestHash(ctx.manifest, containerAbs, 'agents', name);
     const detachedRecord = ctx.worktreeState.hardlinks[entryRel];
     const matchesDetached = Boolean(detachedRecord && diskHash === detachedRecord.sha256);
@@ -919,7 +923,7 @@ function applySingleEntry(
   if ('linkType' in created) {
     if (created.linkType === 'hardlink') {
       ctx.worktreeState.hardlinks[entryRel] = {
-        target: itemSourceRel, sha256: sha256Hex(readFileSync(itemSourceAbs)), host, kind: 'agents', created_at: new Date().toISOString(),
+        target: itemSourceRel, sha256: agentFileSha256(itemSourceAbs), host, kind: 'agents', created_at: new Date().toISOString(),
       };
       ctx.markStateDirty();
     }

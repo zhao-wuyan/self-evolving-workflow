@@ -110,6 +110,16 @@ function installSkillsToTarget(
       installed: [] as string[],
       upgraded: [] as string[],
       kept: [...skills],
+      kept_sources: [] as Array<{
+        name: string;
+        path: string;
+        version: string;
+        sha256: string;
+        bundled_path: string;
+        bundled_version: string;
+        bundled_sha256: string;
+        differs: boolean;
+      }>,
       pruned: [] as string[],
       agents_dir: agentInstall.agents_dir,
       agents: {
@@ -131,6 +141,16 @@ function installSkillsToTarget(
   const installed: string[] = [];
   const upgraded: string[] = [];
   const kept: string[] = [];
+  const keptSources: Array<{
+    name: string;
+    path: string;
+    version: string;
+    sha256: string;
+    bundled_path: string;
+    bundled_version: string;
+    bundled_sha256: string;
+    differs: boolean;
+  }> = [];
 
   for (const name of skills) {
     const dest = join(skillsDir, name);
@@ -167,9 +187,20 @@ function installSkillsToTarget(
       updateSkillRecord(skillRecords, name, bundleVer, bundleHash, now);
     } else {
       kept.push(name);
+      const installedVersion = skillVersion(dest);
+      keptSources.push({
+        name,
+        path: join(dest, 'SKILL.md'),
+        version: installedVersion,
+        sha256: currentDiskHash!,
+        bundled_path: join(sourceDir, 'SKILL.md'),
+        bundled_version: bundleVer,
+        bundled_sha256: bundleHash,
+        differs: !isSameContent,
+      });
       // 补录历史未建档的已存在 Skill，便于后续状态检查与升级识别。
       if (!skillRecords[name]) {
-        updateSkillRecord(skillRecords, name, skillVersion(dest), currentDiskHash!, now);
+        updateSkillRecord(skillRecords, name, installedVersion, currentDiskHash!, now);
       }
     }
   }
@@ -242,6 +273,7 @@ function installSkillsToTarget(
     installed,
     upgraded,
     kept,
+    kept_sources: keptSources,
     pruned,
     agents_dir: agentInstall.agents_dir,
     agents: {
@@ -278,6 +310,7 @@ export function installSkills(root: string, requested: string[], hostArg?: strin
     installed: [...new Set(targets.flatMap(item => item.installed))],
     upgraded: [...new Set(targets.flatMap(item => item.upgraded))],
     kept: [...new Set(targets.flatMap(item => item.kept))],
+    kept_sources: targets.flatMap(item => item.kept_sources),
     pruned: [...new Set(targets.flatMap(item => item.pruned))],
     agents: summarizeAgentResults(targets),
     manifest_path: targets[0].manifest_path,
@@ -545,6 +578,7 @@ export async function installWorkflow(root: string, options: InstallOptions) {
     installed: [...new Set(targetResults.flatMap(item => item.installed))],
     upgraded: [...new Set(targetResults.flatMap(item => item.upgraded))],
     kept: [...new Set(targetResults.flatMap(item => item.kept))],
+    kept_sources: targetResults.flatMap(item => item.kept_sources),
     pruned: [...new Set(targetResults.flatMap(item => item.pruned))],
     agents: summarizeAgentResults(targetResults),
     manifest_path: targetResults[0].manifest_path,
@@ -798,6 +832,8 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
   const skillTargetResults: Array<Record<string, unknown> & {
     scope: InstallScope;
     host?: ProjectInstallHost;
+    skills_dir: string;
+    agents_dir: string;
     installed: string[];
     upgraded: string[];
     kept: string[];
@@ -808,6 +844,7 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
   const pluginTargetResults: Array<Record<string, unknown> & {
     scope: InstallScope;
     host: PluginHost;
+    plugin_dir: string;
     action_status: 'installed' | 'upgraded' | 'kept';
   }> = [];
 
