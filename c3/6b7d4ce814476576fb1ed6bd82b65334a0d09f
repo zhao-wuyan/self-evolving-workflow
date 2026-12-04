@@ -1,0 +1,22 @@
+src/omp/init.ts
+  h_7f727d5a3fe0e5 17,19,46,87,266,276-278,588,633,638,674,676-682
+src/omp/openviking.ts
+  h_7f727d5a3fe0e5 13,21,44-46,108-112,269-334,349-354
+src/omp/update.ts
+  h_7f727d5a3fe0e5 7,227-233
+src/openviking/skill-publication.ts
+  h_7f727d5a3fe0e5 12,329,380
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 1201-1271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c36b7d4ce814476576fb1ed6bd82b65334a0d09f",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
