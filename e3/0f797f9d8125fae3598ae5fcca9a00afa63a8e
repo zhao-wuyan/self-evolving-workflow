@@ -1,0 +1,52 @@
+.evolve/skills/fork-upstream-release/SKILL.md
+  h_7f727d5a3fe0e5 16,46
+README.md
+  h_7f727d5a3fe0e5 160
+skills/ew-impeccable/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-knowledge/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-odyssey/SKILL.md
+  h_7f727d5a3fe0e5 4
+skills/ew-orchestrate/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-prototype/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-skill-design/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-swarm/SKILL.md
+  h_7f727d5a3fe0e5 4
+skills/workflow-evolve/SKILL.md
+  h_7f727d5a3fe0e5 4
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 16,266,632
+src/cli/session-run.ts
+  h_7f727d5a3fe0e5 104,107
+src/install/fs-sync.ts
+  h_7f727d5a3fe0e5 96
+src/install/ignore.ts
+  h_7f727d5a3fe0e5 5,52,63
+src/install/links.ts
+  h_7f727d5a3fe0e5 8,98-101,666,729,784,862-863,926
+src/install/status-and-update.ts
+  h_7f727d5a3fe0e5 113-122,144-153,190-200,203,276,313,581,835-836,847
+src/knowledge-cli.ts
+  h_7f727d5a3fe0e5 52
+src/memory-config.ts
+  h_7f727d5a3fe0e5 369-372
+src/model-client.ts
+  h_7f727d5a3fe0e5 7-12
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 1356-1358
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e30f797f9d8125fae3598ae5fcca9a00afa63a8e",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
