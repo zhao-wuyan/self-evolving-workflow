@@ -309,6 +309,25 @@ function sameAsset(a: AssetFile | undefined, b: AssetFile | undefined) {
   return a?.mode === b?.mode && a?.size === b?.size && a?.sha256 === b?.sha256;
 }
 
+function packageNameOf(path: string): string | undefined {
+  const skillRoot = projectSkillRootOf(path);
+  return skillRoot ? path.slice(skillRoot.length + 1).split('/')[0] || undefined : undefined;
+}
+
+function localAssetConflict(path: string | undefined, managed: readonly AssetFile[], local: ReadonlyMap<string, AssetFile>) {
+  const remoteRoots = [...new Set(managed.map(file => projectSkillRootOf(file.path)).filter(Boolean))].sort();
+  const localRoots = [...new Set([...local.values()].map(file => projectSkillRootOf(file.path)).filter(Boolean))].sort();
+  const prefix = path ? `OPENVIKING_LOCAL_ASSET_CONFLICT: ${path}` : 'OPENVIKING_LOCAL_ASSET_CONFLICT';
+  if (remoteRoots.length === 1 && localRoots.length === 1 && remoteRoots[0] !== localRoots[0]) {
+    return new InputError(
+      `${prefix} (remote Skills root "${remoteRoots[0]}/" differs from local "${localRoots[0]}/"; run "evolve openviking skills preview" to publish the migrated Skill baseline)`,
+    );
+  }
+  return new InputError(
+    `${prefix} (run "evolve openviking skills preview" if this local Skill baseline change is intentional)`,
+  );
+}
+
 async function checkLocalAssetBaseline(root: string, base: string, manifest: ProjectManifest, previous: AssetFile[] | undefined,
   client: OpenVikingClient, project: OpenVikingProject) {
   const local = new Map(skillAssets(root, base).files.map(file => [file.path, file]));
@@ -317,17 +336,28 @@ async function checkLocalAssetBaseline(root: string, base: string, manifest: Pro
   if (baseline === undefined) {
     let ancestor = manifest;
     const seen = new Set<string>();
+    const managedByPath = new Map(managed.map(file => [file.path, file]));
+    const managedPackages = new Set(managed.flatMap(file => packageNameOf(file.path) ?? []));
     while (true) {
       const files = ancestor.files.filter(file => isProjectSkillPath(file.path));
       const byPath = new Map(files.map(file => [file.path, file]));
       const packages = new Set([...managed, ...files].flatMap(file => projectSkillPackageKey(file.path) ?? []));
       if ([...local.values()].every(file => {
         const key = projectSkillPackageKey(file.path);
-        return !key || !packages.has(key) || sameAsset(file, byPath.get(file.path));
+        const pkg = packageNameOf(file.path);
+        if (!key) return true;
+        if (!packages.has(key) && (!pkg || !managedPackages.has(pkg))) return true;
+        return sameAsset(file, byPath.get(file.path));
       })) {
         baseline = files; break;
       }
-      if (!ancestor.parent) throw new InputError('OPENVIKING_LOCAL_ASSET_CONFLICT');
+      if (!ancestor.parent) {
+        const conflictPath = [...local.values()].find(file => {
+          const pkg = packageNameOf(file.path);
+          return Boolean(pkg && managedPackages.has(pkg) && !sameAsset(file, managedByPath.get(file.path)));
+        })?.path;
+        throw localAssetConflict(conflictPath, managed, local);
+      }
       if (seen.has(ancestor.parent)) throw new InputError('OPENVIKING_RELEASE_CYCLE');
       seen.add(ancestor.parent);
       ancestor = await loadRelease(client, project, ancestor.parent);
@@ -339,7 +369,7 @@ async function checkLocalAssetBaseline(root: string, base: string, manifest: Pro
   for (const path of new Set([...wanted.keys(), ...removed])) {
     const current = local.get(path);
     if (previous === undefined && !current || sameAsset(current, old.get(path)) || sameAsset(current, wanted.get(path))) continue;
-    throw new InputError('OPENVIKING_LOCAL_ASSET_CONFLICT: ' + path);
+    throw localAssetConflict(path, managed, local);
   }
   return removed;
 }

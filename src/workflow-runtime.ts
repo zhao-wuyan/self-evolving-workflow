@@ -187,6 +187,33 @@ export class WorkflowStore {
     });
   }
 
+  rebindPreparingAssets(projectId: string, fromReleaseId: string, toReleaseId: string): Array<{ session_id: string; orchestration_revision: number }> {
+    return transaction(this.db, () => {
+      const rebound: Array<{ session_id: string; orchestration_revision: number }> = [];
+      for (const row of this.db.prepare('SELECT body FROM sessions').all()) {
+        const session = JSON.parse(String(row.body)) as Session;
+        const assets = session.openviking;
+        if (
+          session.status !== 'open' ||
+          !assets ||
+          assets.project_id !== projectId ||
+          assets.phase !== 'preparing' ||
+          assets.skill_commit ||
+          assets.release_id !== fromReleaseId ||
+          session.runs.length > 0
+        ) {
+          continue;
+        }
+        assets.release_id = toReleaseId;
+        assets.manifest_sha256 = toReleaseId;
+        session.revision++;
+        this.save(session);
+        rebound.push({ session_id: session.id, orchestration_revision: session.revision });
+      }
+      return rebound;
+    });
+  }
+
   recordAssetPublication(id: string, publication: NonNullable<AssetBinding['publication']>, change: Mutation) {
     return this.change(id, 'session.asset-publication', change, publication, () => {
       const session = this.status(id);

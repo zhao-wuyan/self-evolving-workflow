@@ -10,6 +10,7 @@ import { projectFile, readProject, replaceJson } from './config.js';
 import { loadRelease, readProjectHead } from './assets.js';
 import { selectMemory } from './knowledge.js';
 import { manageEvolutionPolicy } from './policy.js';
+import { previewSkillPublication, publishSkillPublication } from './skill-publication.js';
 import { previewWikiPublication, publishWikiPublication } from './wiki-publication.js';
 
 export const openVikingHelp = [
@@ -22,12 +23,15 @@ export const openVikingHelp = [
   'evolve openviking memory share|unshare <local-memory-id> [--root <project>]',
   'evolve openviking knowledge preview [entries/<id> ...] [--root <project>]',
   'evolve openviking knowledge publish --approval <preview-sha256> [--root <project>]',
+  'evolve openviking skills preview [--force] [--root <project>]',
+  'evolve openviking skills publish --approval <preview-sha256> [--root <project>]',
   'No project profile: local backend. init enables OpenViking; failure-policy defaults to local.',
   'init defaults to .evolve/evolution.json and creates an empty policy when absent. Empty targets sync assets without evolving Skills.',
   'init reuses a single existing managed Skill root or defaults to .evolve/skills (and commits .evolve/agents locally; override with --host; pass --instructions to update AGENTS.md).',
   'policy previews by default; --apply creates a local Git commit and never publishes.',
   'sync prepares/pulls Session assets; finish publishes completed Session assets. Use knowledge for Wiki approved after closeout or without a Session.',
   'OpenViking knowledge preview reads remote state without uploading; publish requires authorization for the exact preview and preserves remote Skills/Memory.',
+  'OpenViking skills preview/publish syncs intentional local Skill baseline changes (e.g. root migration or bundled upgrades) to remote while preserving remote Wiki/Memory.',
   'Fallback never publishes, bypasses integrity checks, or substitutes local data for an ov: ID.',
 ].join('\n');
 
@@ -46,7 +50,7 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
     root: string, policy: string, 'project-id': string, host: string, session: string, actor: string,
     entry: string, runner: string, scenarios: string, apply: string, approval: string,
     'expected-orchestration-revision': string, 'request-id': string, 'candidate-commit': string,
-    enabled: string, 'failure-policy': string, instructions: { type: 'boolean' },
+    enabled: string, 'failure-policy': string, instructions: { type: 'boolean' }, force: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
   } });
   if (!action || values.help) { process.stdout.write(openVikingHelp + '\n'); return; }
@@ -57,6 +61,17 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
         values['candidate-commit'] !== undefined || values['expected-orchestration-revision'] !== undefined) throw new InputError(openVikingHelp);
     if (args[0] === 'preview' && values.approval === undefined) return print(await previewWikiPublication(root, args.slice(1)));
     if (args[0] === 'publish' && args.length === 1) return print(await publishWikiPublication(root, requireText(values.approval, 'preview approval SHA-256')));
+    throw new InputError(openVikingHelp);
+  }
+  if (action === 'skills') {
+    if (values.session !== undefined || values.actor !== undefined || values.policy !== undefined || values.apply !== undefined ||
+        values['candidate-commit'] !== undefined || values['expected-orchestration-revision'] !== undefined) throw new InputError(openVikingHelp);
+    if (args[0] === 'preview' && args.length === 1 && values.approval === undefined) {
+      return print(await previewSkillPublication(root, { force: Boolean(values.force) }));
+    }
+    if (args[0] === 'publish' && args.length === 1 && !values.force) {
+      return print(await publishSkillPublication(root, requireText(values.approval, 'preview approval SHA-256')));
+    }
     throw new InputError(openVikingHelp);
   }
   if (action === 'init') {
