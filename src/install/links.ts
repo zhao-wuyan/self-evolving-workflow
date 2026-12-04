@@ -30,12 +30,19 @@ import {
   type WorktreeLinkState,
 } from './link-git.js';
 import { manageSkillLinkHooksWithPaths, type SkillLinkHookResult } from './link-hooks.js';
+import {
+  applyHostSkillsManifest,
+  hasManagedManifestInWorktree,
+  otherWorktreeUsesManifestExclude,
+  removeHostSkillsManifest,
+  statusHostSkillsManifest,
+} from './link-manifest.js';
 
 export type LinkHost = 'codex' | 'claude' | 'agy' | 'omp';
 export type SkillLinkAction = 'apply' | 'status' | 'remove';
 export type SkillLinkMode = 'entries' | 'dir';
 export type AgentFallbackMode = 'skip' | 'hardlink';
-export type SkillLinkType = 'symlink' | 'junction' | 'hardlink';
+export type SkillLinkType = 'symlink' | 'junction' | 'hardlink' | 'manifest';
 export type SkillLinkStatus =
   | 'linked'
   | 'kept'
@@ -99,8 +106,8 @@ function agentFileSha256(filePath: string): string {
   return sha256Hex(normalizeTextBytesForHash(readFileSync(filePath), filePath));
 }
 
-export const linkHostTargets: Readonly<Record<LinkHost, { skills: string; agents?: string; agentsNote?: string }>> = {
-  agy: { skills: '.agents/skills', agents: '.agents/agents' },
+export const linkHostTargets: Readonly<Record<LinkHost, { skills: string; skillsManifest?: string; agents?: string; agentsNote?: string }>> = {
+  agy: { skills: '.agents/skills', skillsManifest: '.agents/skills.json', agents: '.agents/agents' },
   claude: { skills: '.claude/skills', agents: '.claude/agents' },
   codex: {
     skills: '.codex/skills',
@@ -108,6 +115,12 @@ export const linkHostTargets: Readonly<Record<LinkHost, { skills: string; agents
   },
   omp: { skills: '.omp/skills', agents: '.omp/agents' },
 };
+
+const managedManifestPaths = new Set(
+  Object.values(linkHostTargets)
+    .map(cfg => cfg.skillsManifest)
+    .filter((item): item is string => Boolean(item)),
+);
 
 export const linkHosts = Object.keys(linkHostTargets) as LinkHost[];
 
@@ -324,6 +337,9 @@ function listLinkableAgents(sourceAbs: string): string[] {
 function otherWorktreeUsesPattern(otherWorktrees: readonly string[], excludePattern: string): boolean {
   if (!otherWorktrees.length) return false;
   const relPath = excludePattern.replace(/^\/+/, '');
+  if (managedManifestPaths.has(relPath)) {
+    return otherWorktreeUsesManifestExclude(otherWorktrees, relPath);
+  }
   const parts = relPath.split('/');
   const kind: 'skills' | 'agents' = parts[1] === 'agents' ? 'agents' : 'skills';
   for (const wtRoot of otherWorktrees) {
@@ -1077,12 +1093,21 @@ function manageSkillLinksSingleWorktree(
       }
 
       for (const pair of pairs) {
+        const skillsManifest = pair.kind === 'skills' ? config.skillsManifest : undefined;
+        const dropExclude = (pattern: string) => deleteExcludeIfUnused(ctx.getOtherWorktrees, ctx.nextExcludes, pattern);
+
         if (hostMode === 'dir' && action === 'apply') {
           applyDirModeContainer(ctx, pair);
+          if (skillsManifest) removeHostSkillsManifest(ctx, host, skillsManifest, dropExclude, false);
           continue;
         }
         const containerInfo = lstatSync(pair.containerAbs, { throwIfNoEntry: false });
-        if (handleContainerNonDir(ctx, pair, action, containerInfo)) continue;
+        if (handleContainerNonDir(ctx, pair, action, containerInfo)) {
+          if (skillsManifest && action === 'remove') {
+            removeHostSkillsManifest(ctx, host, skillsManifest, dropExclude, false);
+          }
+          continue;
+        }
 
         const sourceAbs = pair.sourceRel ? join(root, pair.sourceRel) : null;
         const sourceNames = sourceAbs
@@ -1092,10 +1117,12 @@ function manageSkillLinksSingleWorktree(
 
         if (action === 'status') {
           statusContainerEntries(ctx, pair, Boolean(containerInfo), sourceAbs, sourceNames);
+          if (skillsManifest) statusHostSkillsManifest(ctx, host, skillsManifest, pair.targetDirRel);
           continue;
         }
         if (action === 'remove') {
           removeContainerEntries(ctx, pair, Boolean(containerInfo), sourceAbs);
+          if (skillsManifest) removeHostSkillsManifest(ctx, host, skillsManifest, dropExclude);
           continue;
         }
 
@@ -1119,6 +1146,7 @@ function manageSkillLinksSingleWorktree(
           if (entryState.abortOnEperm) break;
         }
         if (entryState.anyActive) ctx.appliedHosts.add(host);
+        if (skillsManifest) applyHostSkillsManifest(ctx, host, skillsManifest, pair.sourceRel);
       }
     }
   } finally {
@@ -1252,6 +1280,7 @@ export function isManagedLinkEntry(entryAbs: string, root: string, kind: 'skills
 
 export function hasManagedLinksInHost(root: string, host: LinkHost): boolean {
   const config = linkHostTargets[host];
+  if (config.skillsManifest && hasManagedManifestInWorktree(root, config.skillsManifest)) return true;
   const skillsAbs = join(root, config.skills);
   if (isManagedLinkContainer(skillsAbs, root, 'skills')) return true;
   if (isRegularDirectory(skillsAbs)) {
