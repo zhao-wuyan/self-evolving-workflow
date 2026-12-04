@@ -1,0 +1,24 @@
+src/code.ts
+  h_7f727d5a3fe0e5 755-758
+src/skill-replay.ts
+  h_7f727d5a3fe0e5 242-243,253,271-278,490,493-494,529,532-533,549-552,607,618
+src/workflow-cli.ts
+  h_7f727d5a3fe0e5 19,133,142,538-539,543,637
+src/workflow-skills.ts
+  h_7f727d5a3fe0e5 189-223,234-244,261-270,289-307,310,339-351,390-391,394-395,412,414,428,446-457,459-463,468-478,480-481,487-488
+test/evolve-workflow-support.mjs
+  h_7f727d5a3fe0e5 7,39,56-61
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 111-115,117-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6d7b5dff509fc0201ed73e9a34778ff164620360",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
