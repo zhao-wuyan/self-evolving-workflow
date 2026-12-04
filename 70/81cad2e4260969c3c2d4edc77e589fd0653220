@@ -1,0 +1,18 @@
+src/omp-init.ts
+  h_7f727d5a3fe0e5 1-6,15-18,62-72,81-266,306-329,403-408,568-579,581,583-585,588-589,594-597,606-611,616,623
+src/omp-openviking.ts
+  h_7f727d5a3fe0e5 12-14,287-296,302-303,309-313,325-327
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 491-499,539,546,1030-1172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7081cad2e4260969c3c2d4edc77e589fd0653220",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
