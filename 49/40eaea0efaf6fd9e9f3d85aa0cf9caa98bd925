@@ -1,0 +1,16 @@
+README.md
+  h_7f727d5a3fe0e5 29-36,71,117-118,120-122
+docs/install.md
+  h_7f727d5a3fe0e5 82,104-114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4940eaea0efaf6fd9e9f3d85aa0cf9caa98bd925",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
