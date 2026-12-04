@@ -1,0 +1,30 @@
+skills/ew-impeccable/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-knowledge/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-odyssey/SKILL.md
+  h_7f727d5a3fe0e5 4
+skills/ew-orchestrate/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-prototype/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-skill-design/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-swarm/SKILL.md
+  h_7f727d5a3fe0e5 4
+skills/release-gate/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/workflow-evolve/SKILL.md
+  h_7f727d5a3fe0e5 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3cbfeb6b34e72584270b7c817f46d2a7f9a7fae9",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
