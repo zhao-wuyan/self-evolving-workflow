@@ -1,0 +1,42 @@
+src/code.ts
+  h_7f727d5a3fe0e5 755-758
+src/openviking/assets.ts
+  h_7f727d5a3fe0e5 142-165,213-214,216-217,220-229,250,254
+src/openviking/git.ts
+  h_7f727d5a3fe0e5 2,63-65,72-74,117-121,125-135
+src/openviking/knowledge.ts
+  h_7f727d5a3fe0e5 9,153-160
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 16,18,72,77-81,85,88-92,104-107,226-228,230,247,251-264,266-278,360-361,373,376-377,383,611
+src/openviking/policy.ts
+  h_7f727d5a3fe0e5 7,15-17,21-27,29-39
+src/skill-replay.ts
+  h_7f727d5a3fe0e5 242-243,253,271-278,490,493-494,529,532-533,549-552,607,618
+src/workflow-cli.ts
+  h_7f727d5a3fe0e5 19,133,142,538-539,543,637
+src/workflow-skills.ts
+  h_7f727d5a3fe0e5 189-223,234-244,261-270,289-307,310,339-351,390-391,394-395,412,414,428,446-457,459-463,468-478,480-481,487-488
+test/evolve-workflow-support.mjs
+  h_7f727d5a3fe0e5 7,39,56-61
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 111-115,117-119
+test/openviking-evolution.test.mjs
+  h_7f727d5a3fe0e5 1-121
+test/openviking-init.test.mjs
+  h_7f727d5a3fe0e5 1-282
+test/openviking-support.mjs
+  h_7f727d5a3fe0e5 10-12,14-16,84,128-149
+test/openviking.test.mjs
+  h_7f727d5a3fe0e5 4,7-11,163-165,167,297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "631c7fa110e3a2875971e65bf1e6cbe58c7c22db",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
