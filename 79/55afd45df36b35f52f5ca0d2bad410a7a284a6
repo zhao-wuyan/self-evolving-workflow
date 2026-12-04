@@ -1,0 +1,26 @@
+src/openviking/assets.ts
+  h_7f727d5a3fe0e5 104
+src/openviking/cli.ts
+  h_7f727d5a3fe0e5 13,26-27,34,53,66-76
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 312-330,339-340,347-350,354-360,372
+src/openviking/policy.ts
+  h_7f727d5a3fe0e5 1,6,14-58
+src/openviking/skill-publication.ts
+  h_7f727d5a3fe0e5 1-391
+src/workflow-runtime.ts
+  h_7f727d5a3fe0e5 190-216
+test/openviking-skill-publication.test.mjs
+  h_7f727d5a3fe0e5 1-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7955afd45df36b35f52f5ca0d2bad410a7a284a6",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
