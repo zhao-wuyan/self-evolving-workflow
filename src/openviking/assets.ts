@@ -101,6 +101,7 @@ export function validateManifest(value: unknown, project: OpenVikingProject): Pr
         !(proof.session_id === null && typeof proof.approval === 'string' && /^[a-f0-9]{64}$/.test(proof.approval) &&
           proof.replay_ids.length === 0 && proof.validation_id === null)) throw new InputError('OPENVIKING_INVALID_VERIFICATION');
   if (proof.validation_id !== null) digest(proof.validation_id);
+  if (proof.approval !== undefined) digest(proof.approval);
   if (proof.kind === 'evolved' && (!proof.validation_id || !proof.replay_ids.length)) throw new InputError('OPENVIKING_INVALID_VERIFICATION');
   return item as unknown as ProjectManifest;
 }

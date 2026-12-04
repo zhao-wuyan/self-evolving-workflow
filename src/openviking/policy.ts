@@ -1,15 +1,60 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InputError } from '../common.js';
 import { workflowHead, workflowPath } from '../workflow-skills.js';
 import { sha256, stableJson } from './assets.js';
-import { readPolicy, readProject, validateEvolutionPolicy } from './config.js';
+import { readPolicy, readProject, replaceJson, validateEvolutionPolicy } from './config.js';
 import { applyAssetCommit, assertCleanIndex, createAssetCommit, gitBytes, gitText } from './git.js';
 import { fileRecord } from './knowledge.js';
 import type { EvolutionTarget } from './types.js';
 
 const profilePath = '.evolve/openviking.json';
 export const defaultEvolutionPolicyPath = '.evolve/evolution.json';
+
+export interface EvolutionPolicyMigrationResult {
+  updated: boolean;
+  path?: string;
+  updatedTargets: number;
+}
+
+export function rewriteEvolutionPolicySkillRoot(root: string, fromDir: string, toDir: string): EvolutionPolicyMigrationResult {
+  const fromPrefix = fromDir.replace(/\/+$/, '') + '/';
+  const toPrefix = toDir.replace(/\/+$/, '') + '/';
+  if (fromPrefix === toPrefix) return { updated: false, updatedTargets: 0 };
+  const project = readProject(root);
+  const relPath = project?.evolution_policy ?? defaultEvolutionPolicyPath;
+  const absPath = join(root, relPath);
+  if (!lstatSync(absPath, { throwIfNoEntry: false })?.isFile()) return { updated: false, updatedTargets: 0 };
+  const raw = readFileSync(absPath);
+  let parsed: { schema_version?: unknown; targets?: unknown };
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch {
+    return { updated: false, updatedTargets: 0 };
+  }
+  if (parsed?.schema_version !== 'evolve-openviking-policy/1.0' || !Array.isArray(parsed.targets) || !parsed.targets.length) {
+    return { updated: false, updatedTargets: 0 };
+  }
+  const rewriteField = (value: unknown) => (typeof value === 'string' && value.startsWith(fromPrefix)
+    ? toPrefix + value.slice(fromPrefix.length)
+    : value);
+  let updatedTargets = 0;
+  const targets = parsed.targets.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const record = item as Record<string, unknown>;
+    const entry = rewriteField(record.entry);
+    const runner = rewriteField(record.runner);
+    const scenarios = rewriteField(record.scenarios);
+    if (entry !== record.entry || runner !== record.runner || scenarios !== record.scenarios) {
+      updatedTargets++;
+      return { ...record, entry, runner, scenarios };
+    }
+    return item;
+  });
+  if (!updatedTargets) return { updated: false, path: relPath, updatedTargets: 0 };
+  replaceJson(absPath, raw, { ...parsed, targets });
+  return { updated: true, path: relPath, updatedTargets };
+}
 
 export function requireCommittedPolicyFiles(root: string, paths: string[]) {
   const uniquePaths = [...new Set(paths)].map(candidate => workflowPath(candidate));
