@@ -42,6 +42,7 @@ import {
   parseInstallTargets,
   parsePluginHosts,
   pluginHosts as supportedPluginHosts,
+  projectDefaultTarget,
   projectEvolveTarget,
   projectRootTarget,
   resolveScopeTarget,
@@ -287,9 +288,33 @@ function installSkillsToTarget(
   };
 }
 
+function hasLegacyProjectRootInstall(root: string): boolean {
+  const legacy = projectRootTarget(root);
+  if (resolve(legacy.skillsDir) === resolve(source)) return false;
+  const manifest = readManifest(manifestPath(root, 'project'));
+  if (manifest.targets[resolve(legacy.skillsDir)]) return true;
+  return !isManagedTargetLinkedOnly(legacy, root)
+    && (hasEvolveSkillFiles(legacy.skillsDir, root) || hasEvolveAgentFiles(legacy.agentsDir, undefined, root));
+}
+
+function resolveDefaultProjectTarget(root: string, upgrade?: boolean): InstallTarget {
+  const defaultTarget = projectDefaultTarget(root);
+  if (!upgrade) return defaultTarget;
+  const manifest = readManifest(manifestPath(root, 'project'));
+  const hasDefault = Boolean(manifest.targets[resolve(defaultTarget.skillsDir)])
+    || hasEvolveSkillFiles(defaultTarget.skillsDir, root)
+    || hasEvolveAgentFiles(defaultTarget.agentsDir, defaultTarget.host, root);
+  if (!hasDefault && hasLegacyProjectRootInstall(root)) {
+    return projectRootTarget(root);
+  }
+  return defaultTarget;
+}
+
 export function installSkills(root: string, requested: string[], hostArg?: string, options: InstallSkillsOptions = {}) {
   if (!hostArg) {
-    const target = projectRootTarget(root);
+    const target = options.useProjectRoot
+      ? projectRootTarget(root)
+      : resolveDefaultProjectTarget(root, options.upgrade);
     const result = installSkillsToTarget(target, 'project', root, requested, options);
     return { ...result, skills_dir: target.skillsDir };
   }
@@ -340,10 +365,14 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
   } else if (scope === 'user') {
     targets = installHosts.map(host => scopeAndHost(root, scope, host));
   } else {
+    const agyTarget = scopeAndHost(root, scope, 'agy');
+    const agyRecord = manifest.targets[resolve(agyTarget.skillsDir)];
+    const defaultOrAgyTarget = agyRecord?.host === null ? projectDefaultTarget(root) : agyTarget;
     const allProjectTargets = [
       projectEvolveTarget(root),
+      defaultOrAgyTarget,
+      ...installHosts.filter(host => host !== 'agy').map(host => scopeAndHost(root, scope, host)),
       projectRootTarget(root),
-      ...installHosts.map(host => scopeAndHost(root, scope, host)),
     ];
     const active = allProjectTargets.filter(target => {
       if (isManagedTargetLinkedOnly(target, root)) return false;
@@ -352,7 +381,7 @@ export function installStatus(root: string, options: { scope?: InstallScope; hos
         || hasEvolveSkillFiles(target.skillsDir, root)
         || hasEvolveAgentFiles(target.agentsDir, target.host, root);
     });
-    targets = active.length ? active : [projectRootTarget(root)];
+    targets = active.length ? active : [projectDefaultTarget(root)];
   }
 
   const targetStatuses = targets.map(target => {
@@ -494,7 +523,6 @@ export async function installWorkflow(root: string, options: InstallOptions) {
   const shipped = shippedSkills();
   let scope: InstallScope = options.scope ?? 'project';
   let selectedHosts: ProjectInstallHost[] | undefined = options.host === undefined ? undefined : parseInstallTargets(options.host, scope);
-  let useProjectRoot = false;
   let requested = options.skill ?? [];
   if (!options.yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -510,21 +538,18 @@ export async function installWorkflow(root: string, options: InstallOptions) {
       }
       if (!selectedHosts) {
         if (scope === 'project') {
-          const answer = (await ui.question('Host [1] Evolve (.evolve/skills), [2] Agy (.agents), [3] Codex (.codex), [4] Claude (.claude), [5] All, [6] Generic (skills/) or [7] OMP [1]? ')).trim() || '1';
-          if (!['1', '2', '3', '4', '5', '6', '7'].includes(answer)) {
-            throw new InputError('Choose Evolve (1), Agy (2), Codex (3), Claude (4), All (5), Generic (6) or OMP (7)');
+          const answer = (await ui.question('Host [1] Evolve (.evolve/skills), [2] Agy / Default (.agents), [3] Codex (.codex), [4] Claude (.claude), [5] All or [6] OMP [1]? ')).trim() || '1';
+          if (!['1', '2', '3', '4', '5', '6'].includes(answer)) {
+            throw new InputError('Choose Evolve (1), Agy / Default (2), Codex (3), Claude (4), All (5) or OMP (6)');
           }
-          if (answer === '6') useProjectRoot = true;
-          else selectedHosts = answer === '1' ? ['evolve'] : answer === '2' ? ['agy'] : answer === '3' ? ['codex'] : answer === '4' ? ['claude'] : answer === '7' ? ['omp'] : [...installHosts];
+          selectedHosts = answer === '1' ? ['evolve'] : answer === '2' ? ['agy'] : answer === '3' ? ['codex'] : answer === '4' ? ['claude'] : answer === '6' ? ['omp'] : [...installHosts];
         } else {
           const answer = (await ui.question('Host [1] Codex, [2] Claude, [3] Agy, [4] All or [5] OMP [1]? ')).trim() || '1';
           if (!['1', '2', '3', '4', '5'].includes(answer)) throw new InputError('Choose Codex (1), Claude (2), Agy (3), All (4) or OMP (5)');
           selectedHosts = answer === '1' ? ['codex'] : answer === '2' ? ['claude'] : answer === '3' ? ['agy'] : answer === '5' ? ['omp'] : [...installHosts];
         }
       }
-      const targets = useProjectRoot
-        ? [projectRootTarget(root)]
-        : selectedHosts!.map(host => resolveScopeTarget(root, scope, host));
+      const targets = selectedHosts!.map(host => resolveScopeTarget(root, scope, host));
       if (!requested.length) {
         process.stdout.write(shipped.map((name, index) => {
           const present = targets.every(entry => existsSync(join(entry.skillsDir, name, 'SKILL.md')));
@@ -551,13 +576,11 @@ export async function installWorkflow(root: string, options: InstallOptions) {
       ui.close();
     }
   }
-  const targets = useProjectRoot
-    ? [projectRootTarget(root)]
-    : selectedHosts
-      ? selectedHosts.map(host => resolveScopeTarget(root, scope, host))
-      : scope === 'project'
-        ? [projectRootTarget(root)]
-        : [scopeAndHost(root, scope, 'codex')];
+  const targets = selectedHosts
+    ? selectedHosts.map(host => resolveScopeTarget(root, scope, host))
+    : scope === 'project'
+      ? [resolveDefaultProjectTarget(root, options.upgrade)]
+      : [scopeAndHost(root, scope, 'codex')];
   const targetResults = applySkillTargets(root, scope, targets, requested, {
     upgrade: options.upgrade,
     prune: options.prune,
@@ -730,11 +753,15 @@ function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: read
     : [...installHosts];
 
   for (const host of hostsToCheck) {
-    const target = scopeAndHost(root, scope, host);
+    const rawTarget = scopeAndHost(root, scope, host);
+    const record = manifest.targets[resolve(rawTarget.skillsDir)];
+    const target = scope === 'project' && host === 'agy' && !hostFilter && record?.host === null
+      ? projectDefaultTarget(root)
+      : rawTarget;
     if (scope === 'project' && isManagedTargetLinkedOnly(target, root)) continue;
-    const recorded = Boolean(manifest.targets[resolve(target.skillsDir)]);
+    const recorded = Boolean(record);
     const hasFiles = scope === 'project'
-      ? (hasEvolveSkillFiles(target.skillsDir, root) || hasEvolveAgentFiles(target.agentsDir, host, root))
+      ? (hasEvolveSkillFiles(target.skillsDir, root) || hasEvolveAgentFiles(target.agentsDir, target.host, root))
       : (isRegularDirectory(target.skillsDir) || isRegularDirectory(target.agentsDir));
     if (recorded || hasFiles) {
       skillTargets.push(target);
@@ -806,11 +833,7 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
       } else if (options.scope === 'user') {
         entry.skillTargets.push(...installHosts.map(host => scopeAndHost(resolvedRoot, 'user', host)));
       } else {
-        const rootTarget = projectRootTarget(resolvedRoot);
-        if (resolve(rootTarget.skillsDir) === resolve(source)) {
-          throw new InputError('Specify --host evolve|codex|claude|agy|omp|all when updating project scope inside the source repository');
-        }
-        entry.skillTargets.push(rootTarget);
+        entry.skillTargets.push(projectDefaultTarget(resolvedRoot));
       }
     }
   } else if (requestedHosts && !hasDetectedTargets) {

@@ -77,20 +77,20 @@ evolve --help
 
 在项目 Git 根目录执行 `evolve skill install` 可交互选择安装范围、目标 CLI 宿主与 Skill，也可通过参数非交互安装：
 
-| 范围与宿主 | 命令 | Skill 安装位置 | 引导文件 |
-| --- | --- | --- | --- |
-| 当前项目（团队隔离，推荐） | `evolve skill install --scope project --host evolve --yes` | `.evolve/skills/`（及 `.evolve/agents/`） | `AGENTS.md` |
-| 当前项目（Codex CLI） | `evolve skill install --scope project --host codex --yes` | `.codex/skills/` | `AGENTS.md` |
-| 当前项目（Claude Code） | `evolve skill install --scope project --host claude --yes` | `.claude/skills/` | `CLAUDE.md` |
-| 当前项目（Antigravity） | `evolve skill install --scope project --host agy --yes` | `.agents/skills/` | `AGENTS.md` |
-| 当前项目（OMP） | `evolve skill install --scope project --host omp --yes` | `.omp/skills/` | `AGENTS.md` |
-| 当前项目（全部宿主） | `evolve skill install --scope project --host all --yes` | `.codex/skills/`、`.claude/skills/`、`.agents/skills/`、`.omp/skills/` | `AGENTS.md`、`CLAUDE.md` |
-| 当前项目（通用无宿主参数） | `evolve skill install --scope project --yes` | `skills/` | `AGENTS.md` |
-| Codex CLI（用户级） | `evolve skill install --scope user --host codex --yes` | `~/.codex/skills/` | `~/.codex/AGENTS.md` |
-| Claude Code（用户级） | `evolve skill install --scope user --host claude --yes` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
-| Antigravity（用户级） | `evolve skill install --scope user --host agy --yes` | `~/.gemini/config/skills/` | `~/.gemini/AGENTS.md` |
-| OMP（用户级） | `evolve skill install --scope user --host omp --yes` | `~/.omp/agent/skills/` | `~/.omp/agent/AGENTS.md` |
-| 全部宿主（用户级） | `evolve skill install --scope user --host all --yes` | 上述 4 个用户级目录 | 对应 4 份用户引导 |
+| 范围与宿主 | 命令 | Skill 安装位置 | Agent 安装位置 | 引导文件 |
+| --- | --- | --- | --- | --- |
+| 当前项目（团队隔离，推荐） | `evolve skill install --scope project --host evolve --yes` | `.evolve/skills/` | `.evolve/agents/`（`.md`） | `AGENTS.md` |
+| 当前项目（默认 / 无宿主参数） | `evolve skill install --scope project --yes` | `.agents/skills/` | `.agents/agents/`（`.md`） | `AGENTS.md` |
+| 当前项目（Antigravity） | `evolve skill install --scope project --host agy --yes` | `.agents/skills/` | `.agents/agents/`（`.md`） | `AGENTS.md` |
+| 当前项目（Codex CLI） | `evolve skill install --scope project --host codex --yes` | `.codex/skills/` | `.codex/agents/`（`.toml`） | `AGENTS.md` |
+| 当前项目（Claude Code） | `evolve skill install --scope project --host claude --yes` | `.claude/skills/` | `.claude/agents/`（`.md`） | `CLAUDE.md` |
+| 当前项目（OMP） | `evolve skill install --scope project --host omp --yes` | `.omp/skills/` | `.omp/agents/`（`.md`） | `AGENTS.md` |
+| 当前项目（全部宿主） | `evolve skill install --scope project --host all --yes` | `.codex/skills/`、`.claude/skills/`、`.agents/skills/`、`.omp/skills/` | 对应各宿主 `agents/` | `AGENTS.md`、`CLAUDE.md` |
+| Codex CLI（用户级） | `evolve skill install --scope user --host codex --yes` | `~/.codex/skills/` | `~/.codex/agents/`（`.toml`） | `~/.codex/AGENTS.md` |
+| Claude Code（用户级） | `evolve skill install --scope user --host claude --yes` | `~/.claude/skills/` | `~/.claude/agents/`（`.md`） | `~/.claude/CLAUDE.md` |
+| Antigravity（用户级） | `evolve skill install --scope user --host agy --yes` | `~/.gemini/config/skills/` | `~/.gemini/config/agents/`（`.md`） | `~/.gemini/AGENTS.md` |
+| OMP（用户级） | `evolve skill install --scope user --host omp --yes` | `~/.omp/agent/skills/` | `~/.omp/agent/agents/`（`.md`） | `~/.omp/agent/AGENTS.md` |
+| 全部宿主（用户级） | `evolve skill install --scope user --host all --yes` | 上述 4 个用户级目录 | 对应各宿主 `agents/` | 对应 4 份用户引导 |
 
 ### 常用安装变体
 
@@ -116,7 +116,7 @@ evolve --help
   - Windows 未开启 Developer Mode 时，`skills/*` 子目录使用免权限 Junction 正常链接，`agents/*.md` 文件软链接遇 `EPERM` 默认跳过；如需启用硬链接可显式传入 `--agent-fallback hardlink`（注意：源文件原子更新或 `git pull` 会导致硬链接断链成过期副本，需重跑 `evolve skill link` 或 `evolve update` 刷新；外观与普通文件无异且不可跨盘符）。Codex 因 Agent 需 `.toml` 格式会自动跳过 `.evolve/agents` 软链接并提示改用 `--scope user --host codex`。
   - `--host agy` 在 `entries` 模式下还会自动维护受管的 `.agents/skills.json`（指向 `.evolve/skills` 并写入 `.git/info/exclude`），使 Antigravity（AGY）在 Windows 等不跟随子目录 Junction/Symlink 的环境下直接加载 `.evolve/skills/`，同时与 `.agents/skills/` 中已有的普通目录 Skill 共存合并；若仓库已有未跟踪自定义条目则无损合并、移除时仅清理受管项，已被 Git 跟踪的 `.agents/skills.json` 始终保持只读。
   - 执行 `evolve update` 更新 `.evolve/` 后会自动刷新当前 worktree 已存在的受管宿主链接；`evolve skill status` 也会自动忽略这些受管软链接与硬链接。
-- **项目级提交到 Git**：按项目安装后，请将已安装的 Skill 目录（推荐隔离目录 `.evolve/skills/`，或 `.agents/skills/`、`.codex/skills/`、`.claude/skills/`、`.omp/skills/`、`skills/`）与 `AGENTS.md` / `CLAUDE.md` 提交到 Git，以便 Evolve 将 Run 绑定到固定 Git 提交版本。使用 OpenViking 同步时，每个仓库只应保留唯一一套工作流 Skill 目录（`evolve openviking init` 默认复用已有单套目录，全新仓库默认安装到 `.evolve/skills/` 并本地提交 `.evolve/agents/`，不上传 Agents 到远端；可传 `--host` 覆盖或 `--instructions` 补齐 `AGENTS.md`），避免与 `--plugin --scope project --host all` 混用产生多份副本。若在 OMP 中未安装 OMP 插件、仅使用全局 `evolve` CLI，可执行一次 `evolve skill install --scope user --host omp --yes`（写入 `~/.omp/agent/agents/` 全局生效）或使用 `--host omp`（写入项目 `.omp/agents/`）兜底子 Agent 定义。
+- **项目级提交到 Git**：按项目安装后，请将已安装的 Skill/Agent 目录（推荐隔离目录 `.evolve/skills/`，或 `.agents/skills/`、`.codex/skills/`、`.claude/skills/`、`.omp/skills/` 及其同级 `agents/`）与 `AGENTS.md` / `CLAUDE.md` 提交到 Git，以便 Evolve 将 Run 绑定到固定 Git 提交版本。（旧版已安装在项目根目录 `skills/` 的仓库仍可被 `evolve skill status` 与 `evolve update` 自动识别并升级。）使用 OpenViking 同步时，每个仓库只应保留唯一一套工作流 Skill 目录（`evolve openviking init` 默认复用已有单套目录，全新仓库默认安装到 `.evolve/skills/` 并本地提交 `.evolve/agents/`，不上传 Agents 到远端；可传 `--host` 覆盖或 `--instructions` 补齐 `AGENTS.md`），避免与 `--plugin --scope project --host all` 混用产生多份副本。若在 OMP 中未安装 OMP 插件、仅使用全局 `evolve` CLI，可执行一次 `evolve skill install --scope user --host omp --yes`（写入 `~/.omp/agent/agents/` 全局生效）或使用 `--host omp`（写入项目 `.omp/agents/`）兜底子 Agent 定义。
 - **忽略本地运行时产物**：索引、数据库与过程文件统一保存在项目根目录的 `.evolve/` 下，可直接运行 `evolve ignore`（或先用 `evolve ignore check` 预览）自动在仓库根 `.gitignore` 补齐 `/.evolve/*`（放行 `.evolve/openviking.json`、`.evolve/evolution.json`、`.evolve/skills/` 与 `.evolve/agents/`）、`/.agent-memory/` 与 `/.codegraph/` 规则。
 
 ---

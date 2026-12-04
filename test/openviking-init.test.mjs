@@ -75,7 +75,7 @@ test('init recovers installer-owned untracked Skills while preserving local edit
   const server = await protocol(t);
   for (const [installHost, initTarget] of [['evolve', 'evolve'], ['agy', 'agy'], ['omp', 'omp'], [undefined, 'generic']]) {
     const f = projectFixture(t, server, { profile: false });
-    const installed = installSkills(f.root, ['ew-knowledge'], installHost);
+    const installed = installSkills(f.root, ['ew-knowledge'], installHost, initTarget === 'generic' ? { useProjectRoot: true } : {});
     // 覆盖包已落盘、安装清单尚未写入就中断的情况。
     if (installHost === 'omp') rmSync(installed.manifest_path);
     const path = installHost === 'evolve' ? '.evolve/skills/ew-knowledge/SKILL.md'
@@ -121,8 +121,8 @@ test('init installs host Agents without moving Skills or publishing Agent defini
   assert.equal(f.git('ls-tree', '-r', '--name-only', 'HEAD', '--', '.claude/agents'), '');
   const manifest = await loadRelease(f.client, f.project, initialized.head.release_id);
   assert.ok(manifest.files.every(file => file.path.startsWith('skills/')));
-  // 后续普通安装保留已选择的 Agent 宿主，不重新创建根目录副本。
-  installSkills(f.root, ['ew-knowledge']);
+  // 后续普通升级安装保留已选择的 Agent 宿主，不重新创建根目录副本。
+  installSkills(f.root, ['ew-knowledge'], undefined, { upgrade: true });
   assert.equal(existsSync(join(f.root, 'agents')), false);
   const status = installStatus(f.root).targets.find(target => target.skills_dir === join(f.root, 'skills'));
   assert.equal(status.agents_dir, join(f.root, '.claude/agents'));

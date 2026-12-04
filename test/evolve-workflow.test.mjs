@@ -33,7 +33,7 @@ test('Evolve pins each attempt, fences retries and publishes bytes with the requ
     assert.throws(() => f.evolve('run', 'read', 'skill', attempt.run_id, 'references/workflow.md',
       '--from', 'SKILL.md', '--session', session), /Read the source document first/);
 
-    const guide = 'skills/ew-orchestrate/steps/ew-analyze/references/workflow.md';
+    const guide = '.agents/skills/ew-orchestrate/steps/ew-analyze/references/workflow.md';
     f.write(guide, '# Changed after the first dispatch\n');
     f.git('add', guide);
     f.git('commit', '-qm', 'Update the analysis procedure');
@@ -146,7 +146,7 @@ test('Installed Impeccable binds its playbooks and detects UI issues without Mae
   const f = fixture('evolve-impeccable-', ['ew-impeccable']);
   try {
     const session = 'impeccable-audit';
-    f.write('.gitignore', '.evolve/\nbin/\nskills/ew-impeccable/scripts/\n');
+    f.write('.gitignore', '.evolve/\nbin/\n.agents/skills/ew-impeccable/scripts/\n');
     f.write('index.html', '<!doctype html><html lang="en"><head><title>Billing</title></head><body>' +
       '<main><h1 style="background: linear-gradient(red, blue); background-clip: text; color: transparent">Billing</h1></main>' +
       '</body></html>');
@@ -160,7 +160,7 @@ test('Installed Impeccable binds its playbooks and detects UI issues without Mae
     const audit = f.evolve('run', 'read', 'skill', run.run_id, 'reference/audit.md', '--from', 'SKILL.md', '--session', session);
     assert.match(audit.markdown, /accessibility/i);
 
-    const script = (...args) => f.run(process.execPath, [join(f.root, 'skills', 'ew-impeccable', 'scripts', 'impeccable.mjs'), ...args]);
+    const script = (...args) => f.run(process.execPath, [join(f.root, '.agents', 'skills', 'ew-impeccable', 'scripts', 'impeccable.mjs'), ...args]);
     assert.equal(script('--version').trim(), '4.9.2');
     const initialContext = script('context', '--target', 'index.html');
     assert.match(initialContext, /RESOLVED_CONTEXT|NO_PRODUCT_MD/);
@@ -188,11 +188,12 @@ test('Run recovery still reads the original revision after an EW package rename'
   const f = fixture('evolve-runtime-renames-');
   try {
     const current = f.git('rev-parse', 'HEAD');
-    f.git('mv', 'skills/ew-orchestrate', 'skills/maestro');
+    mkdirSync(join(f.root, 'skills'), { recursive: true });
+    f.git('mv', '.agents/skills/ew-orchestrate', 'skills/maestro');
     f.git('mv', 'skills/maestro/steps/ew-analyze', 'skills/maestro/steps/analyze');
     const legacyEntry = 'skills/maestro/steps/analyze/SKILL.md';
     f.write(legacyEntry, readFileSync(join(f.root, legacyEntry), 'utf8').replace('name: ew-analyze', 'name: analyze'));
-    f.git('mv', 'skills/ew-swarm', 'skills/team-swarm');
+    f.git('mv', '.agents/skills/ew-swarm', 'skills/team-swarm');
     const legacySwarmEntry = 'skills/team-swarm/SKILL.md';
     f.write(legacySwarmEntry, readFileSync(join(f.root, legacySwarmEntry), 'utf8').replace('name: ew-swarm', 'name: team-swarm'));
     f.git('add', legacyEntry, legacySwarmEntry);
@@ -493,8 +494,9 @@ test('Short workflow aliases and long-chain continuity safeguards operate end-to
 test('Project install wraps skills in host folders (.agents, .codex, .claude) and binds runs cleanly', () => {
   const mkRepo = prefix => {
     const f = fixture(prefix);
-    f.git('rm', '-rfq', 'skills');
-    f.git('commit', '-qm', 'Remove root skills directory');
+    f.git('rm', '-rfq', '.agents');
+    rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+    f.git('commit', '-qm', 'Remove default .agents directory');
     return f;
   };
 
@@ -603,7 +605,7 @@ test('Streamlined CLI omits actor/revisions/skill-read, cleans empty cancelled r
     const run1 = f.evolve('run', 'create', '--session', session);
     assert.equal(run1.run_id, 'run-001');
     assert.equal(run1.receipt.actor, 'agent');
-    assert.equal(run1.skill_entry_path, 'skills/ew-orchestrate/steps/ew-analyze/SKILL.md');
+    assert.equal(run1.skill_entry_path, '.agents/skills/ew-orchestrate/steps/ew-analyze/SKILL.md');
     assert.equal(existsSync(join(run1.run_dir, 'outputs')), true);
     assert.ok(run1.skill_reads.missing.length > 0);
 
@@ -639,7 +641,7 @@ test('Streamlined CLI omits actor/revisions/skill-read, cleans empty cancelled r
     const compSession = 'companion-cleanup';
     f.evolve('session', 'create', 'Companion test', '--id', compSession, '--chain', 'ew-companion');
     const compEmpty = f.evolve('run', 'create', '--session', compSession);
-    assert.equal(compEmpty.skill_entry_path, 'skills/ew-orchestrate/steps/ew-companion/SKILL.md');
+    assert.equal(compEmpty.skill_entry_path, '.agents/skills/ew-orchestrate/steps/ew-companion/SKILL.md');
     assert.equal(existsSync(join(compEmpty.run_dir, 'outputs')), false);
     mkdirSync(join(compEmpty.run_dir, 'outputs'), { recursive: true });
     const cancelledEmpty = f.evolve('run', 'cancel', compEmpty.run_id, '--session', compSession, '--reason', 'No edits needed');
@@ -664,8 +666,9 @@ test('Streamlined CLI omits actor/revisions/skill-read, cleans empty cancelled r
 test('Plugin install and export create host-valid bundles for claude, codex, and agy', () => {
   const mkRepo = prefix => {
     const f = fixture(prefix);
-    f.git('rm', '-rfq', 'skills');
-    f.git('commit', '-qm', 'Remove root skills directory');
+    f.git('rm', '-rfq', '.agents');
+    rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+    f.git('commit', '-qm', 'Remove default .agents directory');
     return f;
   };
 
@@ -1419,8 +1422,9 @@ test('evolve skill link --host agy migration from skills/ to .evolve/skills does
 test('OMP project install writes .omp/skills, puts Agents in .omp/agents and binds runs with new root precedence', () => {
   const f = fixture('evolve-install-omp-native-');
   try {
-    f.git('rm', '-rfq', 'skills');
-    f.git('commit', '-qm', 'Remove root skills directory for native OMP install');
+    f.git('rm', '-rfq', '.agents');
+    rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+    f.git('commit', '-qm', 'Remove default .agents directory for native OMP install');
     const installed = f.evolve('skill', 'install', '--scope', 'project', '--host', 'omp', '--skill', 'ew-orchestrate', '--yes');
     assert.equal(installed.host, 'omp');
     assert.equal(installed.root, join(f.root, '.omp'));
@@ -1456,10 +1460,9 @@ test('OMP project install writes .omp/skills, puts Agents in .omp/agents and bin
     f.git('commit', '-qm', 'Commit .agents/skills beside .omp/skills');
     assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, '.agents/skills/ew-orchestrate/steps/ew-analyze');
 
-    const rootInstall = f.evolve('skill', 'install', '--scope', 'project', '--skill', 'ew-orchestrate', '--yes');
-    assert.equal(rootInstall.skills_dir, join(f.root, 'skills'));
+    cpSync(join(f.root, '.agents', 'skills', 'ew-orchestrate'), join(f.root, 'skills', 'ew-orchestrate'), { recursive: true });
     f.git('add', 'skills');
-    f.git('commit', '-qm', 'Commit root skills beside .agents/skills and .omp/skills');
+    f.git('commit', '-qm', 'Commit legacy root skills beside .agents/skills and .omp/skills');
     assert.equal(f.evolve('skill', 'validate', 'ew-analyze').package_path, 'skills/ew-orchestrate/steps/ew-analyze');
   } finally {
     f.cleanup();
@@ -1511,9 +1514,9 @@ test('evolve ignore check and apply manage repo root .gitignore rules without hi
 test('skill status ignores CRLF/LF line-ending differences in installed Skills and Agents while still detecting real edits', () => {
   const f = fixture('evolve-crlf-status-');
   try {
-    f.git('rm', '-rfq', 'skills');
-    if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-    f.git('commit', '-qm', 'Remove root skills for CRLF status test');
+    f.git('rm', '-rfq', '.agents');
+    rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+    f.git('commit', '-qm', 'Remove default .agents directory for CRLF status test');
     f.evolve('skill', 'install', '--scope', 'project', '--host', 'evolve', '--skill', 'ew-odyssey', '--yes');
 
     const convertTreeToCrlf = dir => {

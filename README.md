@@ -1,15 +1,18 @@
 <div align="center">
 
+<img src="assets/logo.svg" alt="Self-Evolving Workflow Logo" width="72" height="72" />
+
 # Self-Evolving Workflow
 
-面向代码助手的自进化工作流：用可恢复的 **Session / Run** 编排任务，同步本地 **代码图谱 + 项目 Wiki + 工作记忆**，并基于执行证据回放改进 Skill。
+**面向代码助手的自进化工作流引擎**：用可恢复的 **Session / Run** 编排工程任务，融合本地 **代码图谱 + 受治 Wiki + 工作记忆**，并基于执行证据回放持续改进 Skill。
 
 [![CLI Release](https://img.shields.io/badge/CLI-GitHub%20Release-2088ff?logo=github)](https://github.com/zhao-wuyan/self-evolving-workflow/releases/tag/cli-latest)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.16.0-339933?logo=node.js&logoColor=white)](package.json)
-[![Hosts](https://img.shields.io/badge/Hosts-Codex%20%C2%B7%20Claude%20%C2%B7%20Antigravity-111827)](docs/install.md#2-安装工作流-skill)
+[![Hosts](https://img.shields.io/badge/Hosts-Codex%20%C2%B7%20Claude%20%C2%B7%20Antigravity-111827)](docs/install.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.9.2-2563eb)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[快速开始](#快速开始) · [安装与升级](docs/install.md) · [工作流 Skills](#工作流-skills) · [知识与代码图谱](#知识与代码图谱) · [Session 与 Run 指南](skills/ew-orchestrate/references/orchestrator-run-loop.md)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [工作流 Skills](#工作流-skills) · [安装与升级](docs/install.md) · [更新日志](CHANGELOG.md)
 
 [OpenViking 协同（可选）](#openviking-协同可选) · [OMP 无插件用法与受限委派](#omp-无插件用法与受限委派)
 
@@ -17,98 +20,111 @@
 
 ![Self-Evolving Workflow 总览，展示从任务到 Session、Run、验证封存及知识复用的流程](docs/images/workflow-overview.png)
 
+## 核心能力
+
+| 维度 | 设计机制 |
+| --- | --- |
+| **可恢复编排** | 每个 `Run` 固定绑定 Git Commit、Skill 目录校验和与产物契约，支持 CAS 并发控制、断点续跑与目标闭环。 |
+| **三合一上下文底座** | 将本地代码图谱（`.codegraph/`）、受治 Markdown Wiki（`wiki/entries/`）与工作记忆（`.evolve/`）合流检索，每次读取生成 `knowledge-reads.json` 审计回执。 |
+| **多宿主开箱即用** | 统一支持 **Codex CLI**、**Claude Code** 与 **Antigravity**；项目级默认采用 `.agents/skills/`，并支持 `.evolve/` 团队隔离软链与三平台原生插件。 |
+| **证据驱动自进化** | 会话收尾自动采集执行信号与记忆候选，经 `skill draft` → 沙盒 `skill replay` 对比验证后再 `skill apply` 或 `rollback`。 |
+
+---
+
 ## 快速开始
 
-> 需要 `Node.js >= 22.16.0` 和 `Git`。完整宿主目录对照、安装记录与升级/清理用法见 [安装与升级指南](docs/install.md)。
+> 需要 `Node.js >= 22.16.0` 与 `Git`。完整宿主路径映射、隔离软链与升级用法见 [安装与升级指南](docs/install.md)。
 
 ```sh
 # 1. 全局安装本 fork 的预编译 CLI（npm 或 mise 二选一；升级时重跑同一命令）
 npm install -g "https://github.com/zhao-wuyan/self-evolving-workflow/releases/download/cli-latest/self-evolving-workflow-cli.tgz"
 # mise use -g node@24 "npm:https://github.com/zhao-wuyan/self-evolving-workflow/releases/download/cli-latest/self-evolving-workflow-cli.tgz"
 
-# 2. 在项目根目录安装 Skill（推荐 --host evolve 安装到隔离目录 .evolve/skills/ 与 .evolve/agents/，不干扰未装 Evolve 的同事）
-evolve skill install --scope project --host evolve --yes
-# 补齐仓库根 .gitignore（保留 .evolve/skills/、.evolve/agents/ 与 OpenViking 配置，忽略运行产物）
-evolve ignore
-# 按需在本机逐项软链接到宿主目录并写入 .git/info/exclude（与项目已有 skill 共存，加 --install-hook 新 worktree 自动补链）
-evolve skill link --host agy --install-hook
+# 2. 在项目根目录安装（默认写入 .agents/skills/、.agents/agents/ 与 AGENTS.md）
+evolve skill install --scope project --yes
 
-# 或直接安装到跨宿主共享目录 .agents/skills/，或导出各宿主原生插件包
-evolve skill install --scope project --host agy --yes
-evolve skill install --plugin --scope project --host all --yes
-
-# 快速安装 / 一键自动检测并更新已安装的项目级与用户级 Skill 及插件（默认含 --upgrade --prune --yes）
-evolve update
-
-# 3. 写入并验证一条工作记忆
+# 3. 写入并检索一条工作记忆，验证 CLI 与本地存储
 evolve kb add --kind episodic "发布前运行回归测试。" --id quickstart-regression --type work_method --session quickstart
 evolve search "回归测试" --mode context --session quickstart
 ```
 
 > npm registry 的同名包属于上游，不用于更新本 fork；版本固定安装、`mise upgrade` 与 `cli-v*` 发布规则见 [安装指南](docs/install.md#1-安装-cli)。
 
-升级已有安装并清理已退役旧包可执行 `evolve update`（或 `evolve skill update` / `evolve skill install --upgrade --prune --yes`），查看安装状态可执行 `evolve skill status`。常用会话恢复命令：`evolve session list`、`evolve session get --session <id>`、`evolve run get <run-id> --session <id>`、`evolve run read artifact <run-id> <alias> --session <id>`。
+<details>
+<summary>更多安装方式：团队隔离软链 / 原生插件（Claude · Codex · Antigravity） / 一键升级</summary>
 
-### 插件与 Marketplace 安装（Claude Code · Codex · Antigravity）
+- **团队隔离与按需软链（团队协作推荐）**：安装到 `.evolve/` 并仅在本机软链到宿主目录（自动写入 `.git/info/exclude`）：
+  ```sh
+  evolve skill install --scope project --host evolve --yes
+  evolve skill link --host agy --install-hook
+  ```
+- **通过 CLI 安装或导出原生插件包**：
+  ```sh
+  evolve skill install --plugin --scope project --host all --yes
+  evolve skill install --plugin --path ./dist-plugin --yes   # 仅导出干净插件包
+  ```
+- **从 GitHub / 本地仓库添加到宿主 Marketplace**（请确保全局已安装 `self-evolving-workflow` CLI）：
+  ```sh
+  claude plugin marketplace add catlog22/self-evolving-workflow
+  claude plugin install self-evolving-workflow@self-evolving-workflow --scope user
 
-仓库已内置三平台插件与 Marketplace 清单（`.claude-plugin/`、`.codex-plugin/`、`.agents/plugins/marketplace.json`、`.antigravity-plugin/`），支持从仓库直接安装或通过 `evolve` CLI 导出隔离插件包：
+  codex plugin marketplace add catlog22/self-evolving-workflow
+  codex plugin add self-evolving-workflow@self-evolving-workflow
 
-```sh
-# 1. 通过 evolve CLI 生成/安装原生插件包（支持 --scope project|user 与 --host codex|claude|agy|all）
-evolve skill install --plugin --scope project --host all --yes
-evolve skill status --plugin --scope project --host all
+  agy plugin install <path-to-exported-plugin-or-repo>
+  ```
+- **状态检查与一键增量更新**：
+  ```sh
+  evolve skill status        # 查看项目级与宿主同步状态
+  evolve update              # 自动检测已安装目标并升级、清理退役旧包
+  ```
 
-# 2. 仅导出独立插件包（不修改项目 AGENTS.md / CLAUDE.md）
-evolve skill install --plugin --path ./dist-plugin --yes
+</details>
 
-# 3. 直接从 GitHub / 本地仓库添加到宿主 Marketplace
-claude plugin marketplace add catlog22/self-evolving-workflow
-claude plugin install self-evolving-workflow@self-evolving-workflow --scope user
+> 若先通过宿主安装插件，请按 [安装指南](docs/install.md#1-安装-cli) 安装本 fork 的全局 CLI（各宿主原生 `plugin install` 不会自动安装全局 CLI）。若项目同时启用 OpenViking 同步，建议使用唯一一套项目 Skill 目录（推荐隔离目录 `.evolve/skills/` 搭配 `evolve ignore` 与本机 `evolve skill link`，或 `.agents/skills/`），避免与 `--plugin --scope project --host all` 混用生成多份重复副本。项目 `AGENTS.md` 受管规则已内置无 CLI 激活守卫：未安装 `evolve` CLI 或插件的同事会自动静默跳过。详细路径对照与升级用法见 [安装与升级指南](docs/install.md#3-作为原生插件安装claude-code--codex--antigravity)。
 
-codex plugin marketplace add catlog22/self-evolving-workflow
-codex plugin add self-evolving-workflow@self-evolving-workflow
-
-agy plugin install <path-to-exported-plugin-or-repo>
-```
-
-> 若先通过宿主安装插件，请按 [安装指南](docs/install.md#1-安装-cli) 安装本 fork 的全局 CLI（各宿主原生 `plugin install` 不会自动安装全局 CLI）。若项目同时启用 OpenViking 同步，建议使用唯一一套项目 Skill 目录（推荐隔离目录 `.evolve/skills/` 搭配本机 `evolve skill link`，或 `.agents/skills/`），避免与 `--plugin --scope project --host all` 混用生成多份重复副本。项目 `AGENTS.md` 受管规则已内置无 CLI 激活守卫：未安装 `evolve` CLI 或插件的同事会自动静默跳过。详细路径对照与升级用法见 [安装与升级指南](docs/install.md#3-作为原生插件安装claude-code--codex--antigravity)。
+---
 
 ## 工作流 Skills
 
-![编排、知识与自进化六大核心工作流 Skill](docs/images/workflow-skills.png)
+![编排、知识与自进化核心工作流 Skill](docs/images/workflow-skills.png)
 
-| Skill | 适用场景 |
+| Skill | 定位与适用场景 |
 | --- | --- |
-| [ew-orchestrate](skills/ew-orchestrate/SKILL.md) | 串行编排初始化、规划、执行、验证与评审，轻量单步任务走内置 `ew-companion`。 |
+| [ew-orchestrate](skills/ew-orchestrate/SKILL.md) | 串行编排初始化、规划、执行、验证与评审；轻量单步任务自动走内置 `ew-companion`。 |
 | [ew-knowledge](skills/ew-knowledge/SKILL.md) | 统一承担 Knowledge Gate 检索、工作记忆同步、收尾沉淀、候选审查与 Wiki 发布/迁移。 |
 | [ew-openviking](skills/ew-openviking/SKILL.md) | 指导 Evolve 与 OpenViking 共存时的知识路由、跨项目经验积累与项目资产同步。 |
-| [ew-odyssey](skills/ew-odyssey/SKILL.md) | 独立发起的迭代排查（`debug`）、质量提升（`improve`）、多维评审（`review`）、安全/防御审计与 UI 优化。 |
-| [ew-swarm](skills/ew-swarm/SKILL.md) | 对复杂或竞争性方案派出多路探索者并行实验、评分筛选与收敛。 |
-| [ew-skill-design](skills/ew-skill-design/SKILL.md) | 设计或迁移 Skill，定义输入/输出契约并校验包结构。 |
-| [workflow-evolve](skills/workflow-evolve/SKILL.md) | 从执行日志与记忆提取改进草案，经沙盒回放对比后再应用或回滚。 |
-| [ew-impeccable](skills/ew-impeccable/SKILL.md) | Web 与原生移动界面的方向制定、评审、审计与打磨。 |
+| [ew-odyssey](skills/ew-odyssey/SKILL.md) | 独立多轮迭代排查（`debug`）、质量/架构深化（`improve`/`arch`）、多维评审（`review`）与安全/UI 审计。 |
+| [ew-swarm](skills/ew-swarm/SKILL.md) | 对复杂或竞争性方案派出多路探索者并行实验、独立评分筛选与收敛。 |
+| [ew-prototype](skills/ew-prototype/SKILL.md) | 围绕逻辑状态或界面方案快速构建隔离一次性原型，定稿后再合入生产代码。 |
+| [ew-skill-design](skills/ew-skill-design/SKILL.md) | 设计或迁移 Skill 包，定义输入/输出契约并校验结构完整性。 |
+| [workflow-evolve](skills/workflow-evolve/SKILL.md) | 基于执行日志与记忆提取 Skill 改进草案，经沙盒回放对比后再应用或回滚。 |
+| [ew-impeccable](skills/ew-impeccable/SKILL.md) | Web 与原生移动界面的方向制定、设计评审、质量审计与细节打磨。 |
 
-### Impeccable 界面设计
+### Impeccable 界面设计引擎
 
 ![Impeccable 的四个入口，分别用于定义方向、设计评审、检查质量和打磨细节](docs/images/impeccable-skill.png)
 
-内置 Impeccable 4.9.2 设计手册与引擎（`impeccable.mjs`），核心链路覆盖 `shape`（定义方向）→ `critique`（设计评审）→ `audit`（检查质量）→ `polish`（细节打磨）：
+内置 **Impeccable 4.9.2** 设计手册与检测引擎（`impeccable.mjs`），核心链路覆盖 `shape` → `critique` → `audit` → `polish`：
 
 ```sh
-evolve skill install --scope project --skill ew-impeccable --yes
 evolve skill workflows show ew-impeccable
 ```
 
-## 知识与代码图谱
+---
 
-- **Wiki 与工作记忆**：Run 通过 `evolve search "<query>" --mode context --reads <receipt.json>` 与 `evolve kb get` 读取知识时会生成带校验值的 `knowledge-reads.json` 回执；Wiki 检索索引与工作记忆等本地运行时数据统一收拢在 `.evolve/`，正式 Wiki 落在 `wiki/entries/`（详见 [知识路由](skills/ew-knowledge/references/knowledge-route.md)）。
-- **增量代码图谱（`.codegraph/`）**：在 Git 根目录开启 Session 或查询符号时自动建库并按变更增量同步：
+## 知识检索、代码图谱与常用命令
+
+- **代码图谱（`.codegraph/`）**：在 Git 仓库中按变更增量建库与解析调用关系：
   ```sh
   evolve code search "<symbol>"
   evolve code graph "<symbol-id>" --direction callers --depth 2
   evolve code trace "<from-id>" "<to-id>"
   ```
-- **多宿主同步与进化**：`evolve kb config --host all` / `evolve kb sync --host all` 同步 Codex CLI、Claude Code 与 Antigravity 会话记忆，再经 `kb harvest` → `skill draft` → `skill replay` → `skill apply` 完成 Skill 迭代。
+- **会话与运行恢复**：`evolve session list`、`evolve session get --session <id>`、`evolve run get <run-id> --session <id>`、`evolve run read artifact <run-id> <alias> --session <id>`。
+- **多宿主同步与进化**：`evolve kb config --host all` / `evolve kb sync --host all` 采集 Codex、Claude Code 与 Antigravity 历史记录，再通过 `kb harvest` → `skill draft` → `skill replay` → `skill apply` 完成迭代。
+
+---
 
 ## OpenViking 协同（可选）
 
@@ -154,10 +170,18 @@ evolve experience disable   # 停止采集，不删除已发布经验
 - **受限委派**：`evolve agent exec "检查当前项目的测试覆盖" --to omp --mode analysis`。
 - **原生斜杠命令与内嵌 CLI**：请使用 [OMP 插件分支](https://github.com/zhao-wuyan/self-evolving-workflow/tree/omp-plugin-integration#omp-插件入口)。
 
-## 迁移与开发
+---
 
-- **从 Maestro Flow 迁移**：`evolve kb import --knowhow-only` 预览，确认后加 `--apply` 写入 Wiki；支持 `--root <target>` 跨项目导入与 `--repository "<UUID>"` 范围检索。
-- **源码测试**：`npm ci && npm test` 运行 TypeScript 编译与单元测试；`node test/ew-layout.test.mjs` 校验 Skill 包结构与链接。
+## 文档与开发
+
+- **指南与参考**：[安装与升级](docs/install.md) · [Session 与 Run 控制循环](skills/ew-orchestrate/references/orchestrator-run-loop.md) · [知识路由与治理](skills/ew-knowledge/references/knowledge-route.md) · [更新日志](CHANGELOG.md)
+- **从 Maestro Flow 迁移**：`evolve kb import --knowhow-only` 预览旧版知识，确认后追加 `--apply` 导入 Wiki；支持 `--root <target>` 与 `--repository "<UUID>"`。
+- **源码构建与验证**：
+  ```sh
+  npm ci && npm test          # 编译 TypeScript 并运行全量单测与集成测试
+  npm run test:ew-layout      # 校验 Skill 包结构、文档链接与前端契约
+  node dist/workflow-cli.js skill validate --all
+  ```
 
 ## 致谢与许可
 
