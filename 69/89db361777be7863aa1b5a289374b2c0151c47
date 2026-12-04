@@ -1,0 +1,48 @@
+.antigravity-plugin/plugin.json
+  h_7f727d5a3fe0e5 5
+.claude-plugin/marketplace.json
+  h_7f727d5a3fe0e5 13
+.claude-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.codex-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+CHANGELOG.md
+  h_7f727d5a3fe0e5 7,17-32
+README.md
+  h_7f727d5a3fe0e5 40-42,50
+docs/install.md
+  h_7f727d5a3fe0e5 196-212,216
+package-lock.json
+  h_7f727d5a3fe0e5 3,9
+package.json
+  h_7f727d5a3fe0e5 3
+skills/ew-skill-design/SKILL.md
+  h_7f727d5a3fe0e5 5,23-32,36,38-39
+skills/ew-skill-design/references/package-contract.md
+  h_7f727d5a3fe0e5 20
+skills/ew-skill-design/references/self-evolving-loop.md
+  h_7f727d5a3fe0e5 1-78
+skills/ew-skill-design/references/validation.md
+  h_7f727d5a3fe0e5 19
+src/workflow-cli.ts
+  h_7f727d5a3fe0e5 23,66-67,380,439-449,451-461
+src/workflow-install.ts
+  h_7f727d5a3fe0e5 102-109,1093-1122,1194-1197,1735-1741,1794-1839,1908-2159
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 4,807-826,930-940
+test/integration.test.mjs
+  h_7f727d5a3fe0e5 530-612
+wiki/entries/release-guide.md
+  h_7f727d5a3fe0e5 17-18,25-27,30,32,40,59-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6989db361777be7863aa1b5a289374b2c0151c47",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
