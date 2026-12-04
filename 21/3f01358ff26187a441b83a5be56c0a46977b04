@@ -1,0 +1,16 @@
+src/workflow-install.ts
+  h_7f727d5a3fe0e5 1016-1018
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 930-944
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "213f01358ff26187a441b83a5be56c0a46977b04",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
