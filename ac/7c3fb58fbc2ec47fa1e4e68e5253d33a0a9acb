@@ -1,0 +1,20 @@
+src/install/link-git.ts
+  h_7f727d5a3fe0e5 272-277
+src/install/link-manifest.ts
+  h_7f727d5a3fe0e5 7,10,24,73-121,131,136,139-145,204,234-235,256,269-275,277-279,281,373,380-381,433-434,453-456
+src/install/links.ts
+  h_7f727d5a3fe0e5 1105-1107,1109-1116,1158,1165-1167
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 1324-1371,1384-1418
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ac7c3fb58fbc2ec47fa1e4e68e5253d33a0a9acb",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
