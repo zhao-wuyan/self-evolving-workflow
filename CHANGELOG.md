@@ -4,6 +4,7 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 
 ## [Unreleased]
 
+- 同步上游 v0.9.1–v0.9.2（`9f0adaf`）：默认无 `--host` 项目级安装路径切换为 `.agents/skills/`（保留旧版 `skills/` 状态检测与升级兼容）、同步 `impeccable.mjs` 多路径解析与 `ew-swarm` 编排优化，保留 `.agents/skills.json` 受管清单、OpenViking 集成、核心 Skill 中文触发前缀与 `omp` 宿主支持。
 - 同步上游 v0.9.0 及 PR #2/#3 重写合并（`9afa345`）：采用上游重写版 `src/install/links.ts`、`src/install/*`、`src/cli/*`、`src/runtime/*` 与回放/测试提速实现，并按上游模块化结构规整本地特有能力（`src/install/ignore.ts`、`src/cli/openviking-ops.ts`、`src/omp/`），保留 OpenViking 集成、个人跨项目经验与 `omp` 宿主支持。
 - 同步上游 v0.8.1–v0.8.3 并升级 `evolve skill link` 为默认 `--mode entries` 子项合并链接模式（支持未跟踪哈希残留替换、Windows `agents` `--agent-fallback skip|hardlink`、多 worktree 共享偏好/独立状态、`--all-worktrees` 与可选本机 Git `post-checkout`/`post-merge` hook），保留 OpenViking 集成、个人跨项目经验与 `omp` 宿主支持。
 - 同步上游 v0.8.0（新增 `evolve update` / `evolve skill update` 一键安装更新与 `ew-skill-design` 自进化闭环指南），适配 `.evolve/skills` 隔离目录、软链接跳过与 `omp` 宿主，保留 OpenViking 集成、个人跨项目经验与通用 CLI 发布流程。
@@ -15,6 +16,40 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 - OpenViking 远端 Memory 支持 `kb get --pick`、`q-N:idx` 和批量读取，文本输出继续保存远端读取证据。
 - 共用模型客户端接纳上游响应校验，正确报告截断、仅推理输出和服务端错误。
 - OMP 会话中的知识提炼与审阅可复用 `@memory` 角色及认证，使用无工具 SDK 会话；未配置独立 HTTP 模型时自动选择，候选审批流程保持。
+
+## [0.9.2] - 2026-12-03
+
+### 中文说明
+
+- **Antigravity `/swarm` 宿主适配器升级**：更新 `skills/ew-swarm/references/host-adapters.md`，补全首轮创建与延迟板面工具规则、`open_board` 输出、小写成员名映射与 `tasks` 分片批量派发、`narrator` / `monitor` 共存与 `[done]` 结束信号、`channels` 分区、**blind-scorer 禁发 `self_score` 的板面隔离**、`swarm_wait{since}` 游标等待、`#seq` 引用、`fork` 边界、`swarm{action:"model"}` 原地配额切换及跨轮 `kill` 前落地策略。
+- **跨宿主通用 `ew-swarm` 编排与 Worker Brief 契约优化**：升级 `team-coordination.md`、`swarm-protocol.md`、`roles/coordinator/*` 与 `agents/team-worker.md`，明确 Coordinator 只编排判断不亲自探索/评分、按独立分支数精简 `n_ants`、优先推荐可验证评分、为 `ant`/`scorer`/`analyst` 补全自包含稀疏指针载荷（`role_read_cmd`、`output_path`、`workspace_mode`、`knowledge_reads_path`、`must_not_touch`、`done_criteria`），并为 Phase 0–4 增加 `Done when` 检查条件。
+- **Skill 元数据与角色规范对齐**：清理 `skills/ew-swarm/SKILL.md` 在 `disable-model-invocation: true` 下残留的 `Triggers on ...` 描述并将 Skill 版本更新至 `0.6.1`，同步对齐 `ant` / `scorer` / `analyst` 角色边界与 `swarm-config-template.json` 的跨宿主工具提示。
+- **验证**：通过 `npm test`（含 `npm run build` 与全量 `test/*.test.mjs`）、`npm run test:ew-layout`、`python -B skills/ew-swarm/scripts/test_aco.py`（97/97）、`node dist/workflow-cli.js skill validate --all`（31/31）及 `npm pack --dry-run`（`400` 个文件，打包 `5.7 MB` / 解包 `8.9 MB`）校验。
+
+### English Summary
+
+- **Antigravity `/swarm` Host Adapter Upgrade**: Updated `skills/ew-swarm/references/host-adapters.md` with Turn-1 delayed board tool handling, `open_board` output, lowercase handle mapping and `tasks` sharded batch dispatch, `narrator` / `monitor` coexistence and `[done]` termination posts, `channels` isolation, **blind-scorer board hygiene (keeping `self_score` off shared channels)**, `swarm_wait{since}` cursor discipline, `#seq` pointers, `fork` constraints, in-place `swarm{action:"model"}` quota switching, and workspace landing before `kill`.
+- **Harness-Neutral Orchestration & Self-Contained Briefs**: Upgraded `team-coordination.md`, `swarm-protocol.md`, `roles/coordinator/*`, and `agents/team-worker.md` to enforce coordinator-worker separation, lean branch-matched `n_ants` sizing, verified-first scoring, complete sparse-pointer payloads (`role_read_cmd`, `output_path`, `workspace_mode`, `knowledge_reads_path`, `must_not_touch`, `done_criteria`), and checkable `Done when` criteria across Phases 0–4.
+- **Skill Metadata & Role Spec Alignment**: Stripped `Triggers on ...` from `skills/ew-swarm/SKILL.md` (`disable-model-invocation: true`), bumped the Skill version to `0.6.1`, aligned `ant` / `scorer` / `analyst` boundaries, and neutralized `tools_hint` in `swarm-config-template.json`.
+- **Verification**: Verified with `npm test` (`npm run build` + `test/*.test.mjs`), `npm run test:ew-layout`, `python -B skills/ew-swarm/scripts/test_aco.py` (`97/97`), `node dist/workflow-cli.js skill validate --all` (`31/31`), and `npm pack --dry-run` (`400` files, `5.7 MB` packed / `8.9 MB` unpacked).
+
+## [0.9.1] - 2026-12-03
+
+### 中文说明
+
+- **隔离安装布局与按子项受管链接（PR #2）**：新增 `--host evolve`（`.evolve/skills` 与 `.evolve/agents`）与 `evolve skill link [apply|status|remove|hook]`，支持逐项链接、`.git/info/exclude` 局部排除、混合宿主防误覆写、`--agent-fallback hardlink` 断链识别、`--all-worktrees` 及本地 `post-checkout` / `post-merge` Git Hook 自动同步，并在受管 `AGENTS.md` 内置无 `evolve` CLI 静默激活守卫。
+- **项目级默认安装路径切换为 `.agents/`**：`--scope project` 省略 `--host` 时默认写入 `.agents/skills/`、`.agents/agents/`（`.md`）与 `AGENTS.md`（保留已有旧版 `skills/` 仓库的状态检测与升级兼容），同步修复 `ew-impeccable` 的 `impeccable.mjs` 对多宿主安装路径的 Hook/Context/Doctor 解析。
+- **测试夹具与回放提速（PR #3）**：在 `src/skill-replay.ts` 引入 `BlobCache` 与单次 `git rev-parse` 优化，为自动刷新注入 `EVOLVE_SKIP_CODEGRAPH_REFRESH=1`，并在 `test/evolve-workflow-support.mjs` 引入夹具模板缓存。
+- **文档与仓库门面精简优化**：更新 `docs/install.md` 并重构 `README.md` 首屏结构，突出核心能力、3 步快速开始、可折叠安装方式及全部 8 个工作流 Skill。
+- **验证**：`npm test` 全部 `171/171` 通过（0 失败 / 0 跳过）、`npm run test:ew-layout` 通过、`node dist/workflow-cli.js skill validate --all` `31/31` 通过、`npm pack --dry-run` `400` 个文件（打包 `5.7 MB` / 解包 `8.8 MB`）。
+
+### English Summary
+
+- **Isolated Layout & Managed Per-Entry Skill Links (PR #2)**: Added `--host evolve` (`.evolve/skills` + `.evolve/agents`) and `evolve skill link [apply|status|remove|hook]` with per-entry linking, `.git/info/exclude` isolation, mixed-host protection, `--agent-fallback hardlink` detach detection, `--all-worktrees` & local `post-checkout`/`post-merge` hooks, plus a silent CLI-availability guard in managed `AGENTS.md`.
+- **Default Project Install Target Switched to `.agents/`**: Omitting `--host` in `--scope project` now defaults to `.agents/skills/`, `.agents/agents/` (`.md`), and `AGENTS.md` while keeping detection/upgrade compatibility for existing legacy `skills/` installs; fixed `skills/ew-impeccable/scripts/impeccable.mjs` to resolve multi-host EW install paths for `hooks`, `context`, `doctor`, and `pin`.
+- **Replay & Test Fixture Speedup (PR #3)**: Added `BlobCache` and single `git rev-parse` in `src/skill-replay.ts`, `EVOLVE_SKIP_CODEGRAPH_REFRESH=1` across auto-refresh paths, and cached fixture templates in `test/evolve-workflow-support.mjs`.
+- **Docs & README Redesign**: Updated `docs/install.md` and streamlined `README.md` with a centered hero, capability table, 3-step quick start, collapsible advanced install options, and all 8 shipped workflow Skills.
+- **Verification**: `npm test` passed `171/171` (0 failed, 0 skipped), `npm run test:ew-layout` passed, `skill validate --all` passed `31/31`, and `npm pack --dry-run` produced `400` files (`5.7 MB` packed / `8.8 MB` unpacked).
 
 ## [0.9.0] - 2026-12-03
 

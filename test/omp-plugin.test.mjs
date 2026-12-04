@@ -275,7 +275,7 @@ test('OMP workflow control uses the bundled CLI, rejects root escape and reports
   const installed = await runBundledWorkflow(f.root, ['skill', 'install', '--scope', 'project', '--skill', 'ew-orchestrate', '--yes']);
   const kept = JSON.parse(installed.stdout).kept_sources[0];
   assert.equal(kept.name, 'ew-orchestrate');
-  assert.equal(kept.path, join(f.root, 'skills/ew-orchestrate/SKILL.md'));
+  assert.equal(kept.path, join(f.root, '.agents/skills/ew-orchestrate/SKILL.md'));
   assert.equal(kept.differs, false);
   const customized = '---\nversion: [unfinished\n---\n用户修改的 Skill，保留原样。\n';
   writeFileSync(kept.path, customized);
@@ -920,9 +920,9 @@ test('OMP OpenViking initialization defaults to .evolve/skills + .evolve/agents,
 test('OMP /evolve-init initializes a project purely locally without OpenViking config', async t => {
   const f = fixture('evolve-omp-local-init-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
-  f.git('rm', '-rfq', 'skills');
-  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-  f.git('commit', '-qm', '清空根目录 skills');
+  f.git('rm', '-rfq', '.agents');
+  rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+  f.git('commit', '-qm', '清空默认 .agents 目录');
   const previousOvConfig = process.env.EVOLVE_OPENVIKING_CONFIG;
   process.env.EVOLVE_OPENVIKING_CONFIG = join(f.root, 'nonexistent-ovcli.conf');
   t.after(() => {
@@ -965,9 +965,9 @@ test('OMP /evolve-init initializes a project purely locally without OpenViking c
 test('OMP /evolve-init update previews project changes, warns on dirty trees, confirms before updating, and never touches user scope', async t => {
   const f = fixture('evolve-omp-init-update-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
-  f.git('rm', '-rfq', 'skills');
-  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-  f.git('commit', '-qm', '清空根目录 skills');
+  f.git('rm', '-rfq', '.agents');
+  rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+  f.git('commit', '-qm', '清空默认 .agents 目录');
 
   const h = harness(f.root);
   const { handler: initHandler, getArgumentCompletions: complete } = h.commands['evolve-init'];
@@ -1059,9 +1059,9 @@ test('OMP /evolve-init update previews project changes, warns on dirty trees, co
 test('OMP /evolve-init offers reuse or directory switch when an existing skills root is present', async t => {
   const f = fixture('evolve-omp-init-switch-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
-  f.git('rm', '-rfq', 'skills');
-  if (existsSync(join(f.root, 'agents'))) f.git('rm', '-rfq', 'agents');
-  f.git('commit', '-qm', '清空根目录 skills');
+  f.git('rm', '-rfq', '.agents');
+  rmSync(join(f.root, '.evolve', 'install-manifest.json'), { force: true });
+  f.git('commit', '-qm', '清空默认 .agents 目录');
 
   // 准备已提交到 Git 的旧目录 .agents/skills，包含修改过的随包 Skill、退役包与用户自定义文件。
   f.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');

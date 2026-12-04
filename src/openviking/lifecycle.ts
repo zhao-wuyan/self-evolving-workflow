@@ -198,7 +198,10 @@ export async function initializeProject(root: string, policyPath?: string, proje
     if (JSON.stringify(recoverableInstalledAgents(root)) !== JSON.stringify(recoveredAgents)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
     onProgress?.({ phase: 'prepare', label: '准备项目 Skills 与 Agent 定义' });
     const installed = skillPlan.mode === 'install'
-      ? installSkills(root, [], skillPlan.host, { agentsHost })
+      ? installSkills(root, [], skillPlan.host, {
+          agentsHost,
+          useProjectRoot: skillPlan.skillsRoot === 'skills',
+        })
       : { installed: [] as string[], skills_dir: join(root, skillPlan.skillsRoot), agents_dir: undefined as string | undefined, agents: { installed: [] as string[] } };
     const skillsRoot = relative(root, installed.skills_dir).split('\\').join('/');
     const agentsDirRel = 'agents_dir' in installed && installed.agents_dir

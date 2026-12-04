@@ -652,7 +652,9 @@ export function registerOmpInit(api: OmpExtensionApi) {
 
         const installed = isPluginReuse
           ? undefined
-          : installSkills(root, [], installHostForTarget(choice.target));
+          : installSkills(root, [], installHostForTarget(choice.target), {
+              useProjectRoot: choice.target === 'generic',
+            });
 
         const post = await runLocalInitPostSteps(root, skillsRoot, ctx);
         const installLine = !installed
