@@ -9,7 +9,7 @@ import {
 } from '../workflow-skills.js';
 import {
   assetPath, digest, downloadAsset, loadRelease, manifestBytes, publishRelease,
-  readProjectHead, releaseIsAncestor, sha256, stableJson,
+  readProjectHead, releaseIsAncestor, sha256, stableJson, type ProgressReporter,
 } from './assets.js';
 import { OpenVikingClient } from './client.js';
 import { connectionConfig, readPolicy, readProject, replaceJson, validateProject } from './config.js';
@@ -326,6 +326,7 @@ export async function previewSkillPublication(
 export async function publishSkillPublication(
   root: string,
   approval: string,
+  onProgress?: ProgressReporter,
 ): Promise<SkillPublicationResult> {
   const project = projectForPublication(root);
   const previewPath = join(root, '.agent-memory', 'openviking', 'skill-publications', digest(approval) + '.json');
@@ -376,7 +377,7 @@ export async function publishSkillPublication(
   if (workflowHead(root) !== plan.source_commit) {
     throw new InputError('OPENVIKING_LOCAL_CHANGED: Git HEAD changed during publish; preview again');
   }
-  const head = await publishRelease(client, project, manifest, bodies, latest.raw);
+  const head = await publishRelease(client, project, manifest, bodies, latest.raw, onProgress);
   await loadRelease(client, project, release);
   saveMaterialized(root, head.release_id, local.files);
   const rebound = rebindStuckPreparingSessions(root, project.project_id, plan.base_release, head.release_id);

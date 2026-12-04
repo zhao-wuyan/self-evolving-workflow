@@ -10,6 +10,7 @@ import { readExperienceProfile } from '../openviking/experience-candidates.js';
 import { gitText } from '../openviking/git.js';
 import { initializeProject } from '../openviking/lifecycle.js';
 import { defaultEvolutionPolicyPath } from '../openviking/policy.js';
+import { previewSkillPublication, publishSkillPublication } from '../openviking/skill-publication.js';
 import {
   chooseSkillTarget, hasTrackedEvolveSkills, migrateSkillDirectory, runLocalInitPostSteps,
 } from './init.js';
@@ -17,7 +18,7 @@ import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init openviking';
 const progressKey = 'evolve-openviking';
-const usage = `/${commandName} [init [策略文件] | status | help]`;
+const usage = `/${commandName} [init [策略文件] | skills [--force] | status | help]`;
 
 const phaseOrder: Record<PublishProgress['phase'], [number, number]> = {
   prepare: [1, 6],
@@ -40,6 +41,9 @@ const initializationHints: Readonly<Record<string, string>> = {
   OPENVIKING_LOCAL_ADVANCED: '初始化期间 Git 提交发生了变化，无法安全应用原先准备的基线。\n请等待其他 Git 操作结束，再重新初始化并确认。',
   OPENVIKING_JOB_BUSY: '另一个 OpenViking 操作正在运行。\n请等待该操作结束后再试，不要删除锁文件或同时重复初始化。',
   OPENVIKING_RESULT_UNKNOWN: '未能确认 OpenViking 服务的处理结果，可能存在连接中断或超时。\n请先检查服务连接和项目状态；本地可能已建立基线，不要删除生成文件。连接恢复后重新运行 /evolve-init openviking 可恢复未完成的发布。',
+  OPENVIKING_REMOTE_SKILLS_DRIFT: '远端 Skills 自上次同步以来已被更新（可能包含其他协作者的演进改动）。为避免误覆盖，默认已拦截。\n请先确认远端变更；如确定以当前 Git HEAD 覆盖远端 Skills 基线，请运行 /evolve-init openviking skills --force。',
+  OPENVIKING_SKILLS_EMPTY: '当前 Git HEAD 中没有任何受管 Skills 文件，已拒绝发布空基线。',
+  OPENVIKING_LOCAL_ASSET_CONFLICT: '本地 Skills 与远端 OpenViking 基线不一致（例如完成了目录迁移或随包升级）。\n若本地变更是预期操作，提交 Git 变更后请运行 /evolve-init openviking skills 同步远端技能基线。',
 };
 
 function initializationFailure(error: unknown) {
@@ -101,10 +105,11 @@ function helpText() {
     `用法：${usage}`,
     '',
     '常用入口：',
-    `  /${commandName}              初始化项目资产同步（首次缺失则创建空策略 ${defaultEvolutionPolicyPath}），并可选顺手开启个人经验采集`,
-    `  /${commandName} init [策略]  指定已有演进策略文件进行初始化`,
-    `  /${commandName} status       查看当前项目的同步配置、远端版本与个人经验采集状态`,
-    `  /${commandName} help         显示此帮助`,
+    `  /${commandName}                  初始化项目资产同步（首次缺失则创建空策略 ${defaultEvolutionPolicyPath}），并可选顺手开启个人经验采集`,
+    `  /${commandName} init [策略]      指定已有演进策略文件进行初始化`,
+    `  /${commandName} skills [--force] 预览并将本地已提交的 Skills 基线（目录迁移/随包升级）同步到远端`,
+    `  /${commandName} status           查看当前项目的同步配置、远端版本与个人经验采集状态`,
+    `  /${commandName} help             显示此帮助`,
     '',
     '说明：空策略只同步项目资产（Skills / 已批 Wiki / 共享记忆），不自动修改 Skill。',
     '单独管理个人经验（审阅、发布、检索）请使用 /evolve-experience。',
@@ -261,6 +266,72 @@ async function maybeEnableExperience(root: string, ctx: OmpCommandContext) {
   }
 }
 
+async function handleSyncSkills(root: string, force: boolean, ctx: OmpCommandContext): Promise<void> {
+  if (normalizeExistingPathForCompare(gitText(root, ['rev-parse', '--show-toplevel'])) !== normalizeExistingPathForCompare(root)) {
+    throw new InputError('请从项目 Git 根目录运行此命令');
+  }
+  const progress = createProgressReporter(ctx, 'OpenViking Skills 基线同步');
+  const preview = await (async () => {
+    try {
+      progress.render({ phase: 'prepare', label: '正在比对本地与远端 Skills 基线' });
+      return await previewSkillPublication(root, { force });
+    } finally {
+      progress.clear();
+    }
+  })();
+
+  if (preview.state === 'no_change') {
+    ctx.ui.notify(`远端 OpenViking Skills 基线已是最新（版本 ${preview.base_release.slice(0, 12)}），无需发布。`, 'info');
+    return;
+  }
+
+  const { diff } = preview;
+  const confirmLines = [
+    `项目：${root}`,
+    `服务：${preview.destination!.url}`,
+    `项目 ID：${preview.destination!.project.project_id}`,
+    `基准版本：${preview.base_release.slice(0, 12)}`,
+    `本地提交：${preview.source_commit.slice(0, 12)}`,
+    ...(diff.root_migration
+      ? [`目录迁移：${diff.root_migration.from}/ → ${diff.root_migration.to}/（迁移 ${diff.moved.length} 个文件，已有内容直接复用）`]
+      : []),
+    `变更汇总：迁移 ${diff.moved.length} · 新增 ${diff.added.length} · 修改 ${diff.modified.length} · 删除 ${diff.removed.length} · 未变 ${diff.unchanged}`,
+    ...(preview.remote_drift
+      ? ['', '⚠ 已启用 --force：远端 Skills 自上次同步以来已有变更，本次发布将按当前本地 HEAD 覆盖远端 Skills 基线。']
+      : []),
+    '',
+    '仅更新远端 Skills 基线并刷新本地 materialized.json，原样保留远端已批 Wiki 与共享记忆。',
+  ];
+  if (!await ctx.ui.confirm('确认同步本地 Skills 基线到远端 OpenViking？', confirmLines.join('\n'))) {
+    ctx.ui.notify('已取消，未发布远端 Skills 基线。', 'info');
+    return;
+  }
+
+  const result = await (async () => {
+    try {
+      progress.render({ phase: 'prepare', label: '正在发布 Skills 基线到远端' });
+      return await publishSkillPublication(root, preview.approval!, progress.render);
+    } finally {
+      progress.clear();
+    }
+  })();
+
+  const lines = [
+    result.replayed ? '远端 Skills 基线已同步（幂等重放）' : '远端 Skills 基线同步完成',
+    '',
+    `• 项目 ID：${preview.destination!.project.project_id}`,
+    `• 资产版本：${result.release_id}`,
+    `• Skills 文件：${result.files} 个`,
+    ...(diff.root_migration ? [`• 目录迁移：${diff.root_migration.from}/ → ${diff.root_migration.to}/`] : []),
+    '• 知识保留：远端 Wiki 与共享记忆已原样保留，本地 materialized.json 已更新。',
+  ];
+  if (result.rebound_preparing_sessions?.length) {
+    const recovered = result.rebound_preparing_sessions.map(item => `${item.session_id}（revision=${item.orchestration_revision}）`).join('、');
+    lines.push(`• 会话恢复：已自动重绑待准备会话 ${recovered}，可直接运行 evolve openviking sync 继续。`);
+  }
+  ctx.ui.notify(lines.join('\n'), 'info');
+}
+
 export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext): Promise<void> {
   if (ctx.agent && ctx.agent.kind !== 'main') return;
   if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行此命令，或使用 evolve openviking CLI');
@@ -273,6 +344,12 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext):
     const root = realpathSync(ctx.cwd);
     if (input === 'status') {
       await handleStatus(root, ctx);
+      return;
+    }
+    if (input === 'skills' || input.startsWith('skills ')) {
+      const rest = input.slice('skills'.length).trim();
+      if (rest && rest !== '--force' && rest !== '-f') throw new InputError(usage);
+      await handleSyncSkills(root, Boolean(rest), ctx);
       return;
     }
     const match = /^(?:init(?:\s+(.+))?)?$/.exec(input);

@@ -14,7 +14,9 @@ import { handleOmpMigration } from './migrate.js';
 import { handleOmpOpenViking } from './openviking.js';
 import { handleOmpUpdate, updateCompletions } from './update.js';
 import { gitText } from '../openviking/git.js';
+import { readProject } from '../openviking/config.js';
 import { inspectInitSkillRoots, type OpenVikingSkillTarget } from '../openviking/lifecycle.js';
+import { rewriteEvolutionPolicySkillRoot } from '../openviking/policy.js';
 import { manageEvolveIgnore } from '../install/ignore.js';
 import {
   installSkills, installStatus, projectInstructionPlan, provisionProjectInstructions,
@@ -41,6 +43,7 @@ const topCompletions = [
 
 const openvikingCompletions = [
   { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步（默认）' },
+  { value: 'openviking skills', label: 'skills [--force]', description: '预览并同步本地 Skills 基线（目录迁移/升级）到远端 OpenViking' },
   { value: 'openviking status', label: 'status', description: '查看 OpenViking 连接与远端资产状态' },
 ] as const;
 
@@ -81,6 +84,7 @@ export interface SkillDirMigrationResult {
   removedAgents: string[];
   removedEmptyDirs: string[];
   oldDirTracked: boolean;
+  updatedPolicy?: { path: string; updatedTargets: number };
 }
 
 export interface LocalInitPostStepResult {
@@ -259,6 +263,7 @@ export function migrateSkillDirectory(
   if (removeIfEmptyRegularDir(oldParent, protectedKeys)) removedEmptyDirs.push(oldParent);
 
   removeManifestTarget(status.manifest_path, fromSkillsAbs);
+  const policyMigration = rewriteEvolutionPolicySkillRoot(root, fromDir, toDir);
 
   return {
     fromDir,
@@ -268,6 +273,9 @@ export function migrateSkillDirectory(
     removedAgents,
     removedEmptyDirs,
     oldDirTracked,
+    ...(policyMigration.updated && policyMigration.path
+      ? { updatedPolicy: { path: policyMigration.path, updatedTargets: policyMigration.updatedTargets } }
+      : {}),
   };
 }
 
@@ -577,7 +585,7 @@ export function registerOmpInit(api: OmpExtensionApi) {
             '',
             '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
             '  /evolve-init update [宿主] [--force]          预览并更新当前项目已安装的 Skills 与 Agents',
-            '  /evolve-init openviking [init|status]        初始化或查看 OpenViking 项目资产同步',
+            '  /evolve-init openviking [init|skills|status] 初始化、同步 Skills 基线或查看 OpenViking 状态',
             '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
             '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
             '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',
@@ -622,10 +630,12 @@ export function registerOmpInit(api: OmpExtensionApi) {
         const isPluginReuse = choice.reused && !choice.target && skillsRoot !== 'skills';
         const switching = Boolean(choice.previousDir);
         const trackedBeforeSwitch = choice.previousDir ? hasTrackedEvolveSkills(root, choice.previousDir) : false;
+        const openVikingConfigured = Boolean(readProject(root));
         const effect = switching
           ? [
             `将把 ${choice.previousDir} 中已有的随包 Skills 迁移到 ${choice.dir}（保留本地修改并补齐缺失的随包 Skills），清理旧目录中的随包 Skills 与 Agents（保留自定义文件），仅写入工作区，不自动提交 Git。`,
             ...(trackedBeforeSwitch ? ['旧目录包含已提交到 Git 的文件，切换后请检查 git status 并提交变更。'] : []),
+            ...(openVikingConfigured ? ['当前仓库已接入 OpenViking：若演进策略引用了旧目录将一并改写，提交 Git 变更后请运行 /evolve-init openviking skills 同步远端技能基线。'] : []),
           ].join('\n')
           : isPluginReuse
             ? `检测到已有插件目录 ${choice.dir}，将保留现有 Skill 文件，仅继续执行本地 .gitignore、软链接与引导检查。`
@@ -661,11 +671,15 @@ export function registerOmpInit(api: OmpExtensionApi) {
           ? '已复用现有插件目录'
           : `新增 ${installed.installed.length} 个、保留 ${installed.kept.length} 个`;
         const switchLine = migrated
-          ? `已从 ${migrated.fromDir} 迁移到 ${migrated.toDir}（迁移 ${migrated.movedSkills.length} 个随包 Skills${migrated.removedAgents.length ? `，清理 ${migrated.removedAgents.length} 个旧随包 Agents` : ''}）`
+          ? `已从 ${migrated.fromDir} 迁移到 ${migrated.toDir}（迁移 ${migrated.movedSkills.length} 个随包 Skills${migrated.removedAgents.length ? `，清理 ${migrated.removedAgents.length} 个旧随包 Agents` : ''}${migrated.updatedPolicy ? `，改写 ${migrated.updatedPolicy.path} 中 ${migrated.updatedPolicy.updatedTargets} 个演进目标` : ''}）`
           : undefined;
-        const nextStepLine = migrated?.oldDirTracked
-          ? '下一步：检查 git status 并提交旧目录移除与新目录变更；提交后如需本机软链接可运行 /evolve-init link，后续如需 OpenViking 同步可运行 /evolve-init openviking。'
-          : '下一步：检查变更后提交到 Git；后续如需接入 OpenViking 同步，可直接运行 /evolve-init openviking。';
+        const nextStepLine = openVikingConfigured && migrated
+          ? '下一步：检查 git status 并提交旧目录移除、新目录及策略变更；提交后请运行 /evolve-init openviking skills 同步远端技能基线（如需本机软链接可运行 /evolve-init link）。'
+          : migrated?.oldDirTracked
+            ? '下一步：检查 git status 并提交旧目录移除与新目录变更；提交后如需本机软链接可运行 /evolve-init link，后续如需 OpenViking 同步可运行 /evolve-init openviking。'
+            : openVikingConfigured
+              ? '下一步：检查变更并提交到 Git；如已修改受管 Skills，请运行 /evolve-init openviking skills 同步远端基线。'
+              : '下一步：检查变更后提交到 Git；后续如需接入 OpenViking 同步，可直接运行 /evolve-init openviking。';
 
         const lines = [
           '本地项目初始化完成',

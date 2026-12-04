@@ -1198,3 +1198,74 @@ test('OMP /evolve-init openviking supports switching from untracked skills root 
   assert.equal(f2.git('rev-parse', 'HEAD'), headBefore2);
   assert.equal(existsSync(join(f2.root, '.evolve/skills')), false);
 });
+
+test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init openviking skills syncs migrated baseline', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { minimalSkills: true });
+  const base = await seed(f);
+  f.write('.agent-memory/openviking/materialized.json', JSON.stringify({
+    release_id: base.head.release_id,
+    files: base.manifest.files.filter(file => file.path.startsWith('skills/')),
+  }));
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+
+  let output = '';
+  let lastLevel = 'info';
+  let confirmBodies = [];
+  let confirmAnswer = true;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = message; lastLevel = level; },
+    async select(title, options) {
+      if (title.includes('检测到已有 Skills 目录')) return options.find(item => item.includes('切换到 .evolve/skills/'));
+      if (title.includes('软链接')) return options[0];
+      return options[0];
+    },
+    async confirm(_title, body) {
+      confirmBodies.push(body);
+      return confirmAnswer;
+    },
+  } });
+
+  // 1. /evolve-init 从 skills/ 切到 .evolve/skills/：自动改写 evolution.json 并提示运行 /evolve-init openviking skills。
+  await h.commands['evolve-init'].handler('', ctx);
+  assert.equal(lastLevel, 'info', output);
+  assert.match(confirmBodies[0], /\/evolve-init openviking skills/);
+  assert.match(output, /改写 evolution\.json 中 1 个演进目标/);
+  assert.match(output, /\/evolve-init openviking skills/);
+  const policyAfterSwitch = JSON.parse(readFileSync(join(f.root, f.project.evolution_policy), 'utf8'));
+  assert.equal(policyAfterSwitch.targets[0].entry, '.evolve/skills/sample/SKILL.md');
+
+  // 将自定义 sample 包也搬到 .evolve/skills/ 并提交全部变更（模拟用户按提示完成提交）。
+  f.git('mv', 'skills/sample', '.evolve/skills/sample');
+  f.git('add', '-A');
+  f.git('commit', '-qm', 'chore: 完成 skills/ 到 .evolve/skills/ 目录迁移');
+
+  // 2. /evolve-init openviking skills 取消确认时不发布任何远端变更。
+  confirmBodies = [];
+  confirmAnswer = false;
+  await h.commands['evolve-init'].handler('openviking skills', ctx);
+  assert.equal(lastLevel, 'info', output);
+  assert.match(confirmBodies[0], /目录迁移：skills\/ → \.evolve\/skills\//);
+  assert.match(output, /已取消/);
+  assert.equal((await readProjectHead(f.client, f.project)).head.release_id, base.head.release_id);
+
+  // 3. 确认发布后，远端 HEAD 推进、materialized.json 更新，随后再跑提示已是最新且新建会话直接就绪。
+  confirmBodies = [];
+  confirmAnswer = true;
+  await h.commands['evolve-init'].handler('openviking skills', ctx);
+  assert.equal(lastLevel, 'info', output);
+  assert.match(output, /远端 Skills 基线同步完成/);
+  assert.match(output, /目录迁移：skills\/ → \.evolve\/skills\//);
+  const newHead = (await readProjectHead(f.client, f.project)).head.release_id;
+  assert.notEqual(newHead, base.head.release_id);
+
+  confirmBodies = [];
+  await h.commands['evolve-init'].handler('openviking skills', ctx);
+  assert.equal(confirmBodies.length, 0);
+  assert.match(output, /远端 OpenViking Skills 基线已是最新/);
+
+  const session = f.open('after-omp-skills-sync', 'sample');
+  assert.equal(session.openviking.phase, 'ready');
+  assert.equal(session.openviking.release_id, newHead);
+});

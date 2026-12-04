@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from '../common.js';
 import type { OmpCommandContext } from './contract.js';
 import { gitText } from '../openviking/git.js';
+import { readProject } from '../openviking/config.js';
 import {
   installHosts, installStatus, pluginStatus, updateWorkflow,
   type ProjectInstallHost, type SkillInstallStatus,
@@ -223,6 +224,12 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
   for (const plugin of result.plugins.targets) {
     summary.push(`• 插件 ${plugin.host}（${displayRel(root, plugin.plugin_dir)}）：${plugin.action_status}`);
   }
-  summary.push('', '下一步：运行 git diff 检查变更后再提交到 Git。');
+  const openVikingConfigured = Boolean(readProject(root));
+  summary.push(
+    '',
+    openVikingConfigured
+      ? '下一步：运行 git diff 检查变更并提交到 Git；提交后请运行 /evolve-init openviking skills 将更新后的 Skills 基线同步到远端 OpenViking。'
+      : '下一步：运行 git diff 检查变更后再提交到 Git。',
+  );
   ctx.ui.notify(summary.join('\n'), 'info');
 }
