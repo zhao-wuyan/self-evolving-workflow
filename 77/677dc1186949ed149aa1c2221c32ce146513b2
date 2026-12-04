@@ -1,0 +1,30 @@
+src/openviking/assets.ts
+  h_7f727d5a3fe0e5 142-165,201-203,205-213,231-232,234
+src/openviking/git.ts
+  h_7f727d5a3fe0e5 2,63-65,72-74,117-121,125-135
+src/openviking/knowledge.ts
+  h_7f727d5a3fe0e5 9,153-160
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 16,18,72,77-81,85,88-92,104-107,223-225,227,243,247-260,262-274,356-357,369,372-373,379,607
+src/openviking/policy.ts
+  h_7f727d5a3fe0e5 7,15-17,21-27,29-39
+test/openviking-evolution.test.mjs
+  h_7f727d5a3fe0e5 1-121
+test/openviking-init.test.mjs
+  h_7f727d5a3fe0e5 1-282
+test/openviking-support.mjs
+  h_7f727d5a3fe0e5 10-12,14-16,84,128-149
+test/openviking.test.mjs
+  h_7f727d5a3fe0e5 4,7-11,163-165,167,297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77677dc1186949ed149aa1c2221c32ce146513b2",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
