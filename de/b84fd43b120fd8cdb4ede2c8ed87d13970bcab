@@ -1,0 +1,20 @@
+README.md
+  h_7f727d5a3fe0e5 31,49,52-53,55
+src/omp-init.ts
+  h_7f727d5a3fe0e5 7,16,19,261-263,279,291,299-302
+src/omp-update.ts
+  h_7f727d5a3fe0e5 1-200
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 927-1002
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "deb84fd43b120fd8cdb4ede2c8ed87d13970bcab",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
