@@ -1,0 +1,26 @@
+README.md
+  h_7f727d5a3fe0e5 26,30-32,34,36-37,99
+src/omp-extension.ts
+  h_7f727d5a3fe0e5 7,60,62
+src/omp-init.ts
+  h_7f727d5a3fe0e5 1,3-8,10-12,14-21,23-85,88-275,277-278,280-306,309-361
+src/omp-link.ts
+  h_7f727d5a3fe0e5 2,4,6,43,53
+src/omp-migrate.ts
+  h_7f727d5a3fe0e5 5,9,21-57
+src/omp-openviking.ts
+  h_7f727d5a3fe0e5 3,10,12,15,35,39,256-310,312-339
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 426-427,473-474,499,621-622,625,628,794-795,816,827-828,845,852,873-874,876,881-925
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "816a558beabaa98a082b9f1d36231f32c2d2cae2",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
