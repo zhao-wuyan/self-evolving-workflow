@@ -1,0 +1,16 @@
+src/omp-update.ts
+  h_7f727d5a3fe0e5 1,77-80,94,97-98,108-112
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 975-987,993-997,1002
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e7b5bb3b85206f44cf82b70a09c70da54f4a90ba",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
