@@ -1,0 +1,74 @@
+.antigravity-plugin/plugin.json
+  h_7f727d5a3fe0e5 5
+.claude-plugin/marketplace.json
+  h_7f727d5a3fe0e5 13
+.claude-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.codex-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+CHANGELOG.md
+  h_7f727d5a3fe0e5 7,20-53
+README.md
+  h_7f727d5a3fe0e5 3-4,7,11-12,15,23-33,36,43-44,46,53-54,56-69,71-72,74-80,82,84,86,90,92,94,97-102,104,108,114-116,118,124-127,173,175-184
+agents/team-worker.md
+  h_7f727d5a3fe0e5 16,20,22-23,25-28,32
+docs/install.md
+  h_7f727d5a3fe0e5 80-93,119
+package-lock.json
+  h_7f727d5a3fe0e5 3,9
+package.json
+  h_7f727d5a3fe0e5 3
+skills/ew-impeccable/scripts/impeccable.mjs
+  h_7f727d5a3fe0e5 33-35,290-310,317,530,593,627,720,728
+skills/ew-swarm/SKILL.md
+  h_7f727d5a3fe0e5 4,30,35,45,51-52,60,67
+skills/ew-swarm/references/host-adapters.md
+  h_7f727d5a3fe0e5 11,18-30,39
+skills/ew-swarm/references/team-coordination.md
+  h_7f727d5a3fe0e5 3,5,8-9,11-14
+skills/ew-swarm/roles/analyst/role.md
+  h_7f727d5a3fe0e5 14,21-22,24,30,35,40-43,45,138-140,157,162,181,183-184
+skills/ew-swarm/roles/ant/role.md
+  h_7f727d5a3fe0e5 14-16,21,24-28,35,43,45-47,65,105,112,114,132-133,135,146,153,157
+skills/ew-swarm/roles/coordinator/commands/converge.md
+  h_7f727d5a3fe0e5 30-48,61,70,105,117-118
+skills/ew-swarm/roles/coordinator/commands/init-swarm.md
+  h_7f727d5a3fe0e5 19,40,43,120-121,127,144
+skills/ew-swarm/roles/coordinator/commands/iterate.md
+  h_7f727d5a3fe0e5 8,51,70,76,82,84-86,88-89,100-101,112,120-139,182,184-186,198,205-206,217-218
+skills/ew-swarm/roles/coordinator/role.md
+  h_7f727d5a3fe0e5 10,14,16-17,76,80-82,96-97,99-100,103-104,107-108,148-149,156-160,166-168,174
+skills/ew-swarm/roles/scorer/role.md
+  h_7f727d5a3fe0e5 14,17,24,31,38,58,66,71,134
+skills/ew-swarm/specs/swarm-config-template.json
+  h_7f727d5a3fe0e5 46
+skills/ew-swarm/specs/swarm-protocol.md
+  h_7f727d5a3fe0e5 10-12,14,59,63,69,74-75,103
+src/install/instructions.ts
+  h_7f727d5a3fe0e5 27-29
+src/install/status-and-update.ts
+  h_7f727d5a3fe0e5 45,291-312,315-317,368-370,373-374,384,541-543,545,552,579-583,756-760,762,764,836
+src/install/targets.ts
+  h_7f727d5a3fe0e5 79,209,318-330
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 198-201
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 36,149,163,191-192,196,497-499,608,644,669-671,1425-1427,1463,1465,1517-1519
+test/integration.test.mjs
+  h_7f727d5a3fe0e5 446-447,450-451,455,463,465,622-695
+test/migration-boundaries.test.mjs
+  h_7f727d5a3fe0e5 47,85
+test/openviking-init.test.mjs
+  h_7f727d5a3fe0e5 78,124-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3dc657f963b8269745cec92e1dc5fbc7cc6fb330",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
