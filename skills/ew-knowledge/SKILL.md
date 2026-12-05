@@ -28,6 +28,7 @@ version: 0.3.0
 | 个人跨项目经验 | `experience` | 查询和候选审阅只读，发布需固定人类授权 | `evolve experience status\|pending\|review\|search\|get\|publish` |
 | 记录知识实际使用效果 | `feedback` | 当前 Run 封存前写入既有回执 | `evolve kb feedback`（见 session-run） |
 | 健康诊断、历史迁移 | `doctor` / `migrate` | 先只读，变更须授权 | `evolve kb doctor` / `kb storage` / `kb import` |
+| 热点整理与增量导出（Notion / Markdown / 插件） | `curate` / `export` | 交由 `ew-knowledge-curate` | `evolve kb analytics` / `kb conflicts` / `kb lineage` / `kb export` |
 | 已归因的 Skill 缺陷或新流程 | `evolve` / `skill-design` | 候选交接；修改需授权 | `kb candidates route` → `workflow-evolve` / `ew-skill-design` |
 ## 核心不变式
 
