@@ -1,0 +1,14 @@
+scripts/build-ui.mjs
+  h_7f727d5a3fe0e5 68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1544635e53cb0443dddad68000563ada146ccb15",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
