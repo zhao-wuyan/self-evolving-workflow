@@ -1269,3 +1269,26 @@ test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init
   assert.equal(session.openviking.phase, 'ready');
   assert.equal(session.openviking.release_id, newHead);
 });
+
+test('OMP workflow allows v0.10.0 read-only telemetry diagnostics and blocks mutation or server launch commands', async t => {
+  const f = fixture('evolve-omp-v010-bridge-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+
+  const analytics = await runBundledWorkflow(f.root, ['kb', 'analytics', '--since', '7d']);
+  assert.equal(analytics.exit_code, 0, analytics.stderr);
+  assert.ok(JSON.parse(analytics.stdout));
+
+  const conflicts = await runBundledWorkflow(f.root, ['kb', 'conflicts', '--status', 'unresolved']);
+  assert.equal(conflicts.exit_code, 0, conflicts.stderr);
+  assert.equal(JSON.parse(conflicts.stdout).status, 'unresolved');
+
+  const lineage = await runBundledWorkflow(f.root, ['kb', 'lineage', 'entries/nonexistent']);
+  assert.equal(lineage.exit_code, 0, lineage.stderr);
+  assert.equal(JSON.parse(lineage.stdout).id, 'entries/nonexistent');
+
+  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'conflicts', 'resolve', 'c-1']), /read-only inspection only/);
+  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'export', '--target', 'json']), /knowledge closeout supports/);
+  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'ui']), /cannot be launched/);
+  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'mcp']), /cannot be launched/);
+  await assert.rejects(runBundledWorkflow(f.root, ['session', 'ui']), /cannot be launched/);
+});

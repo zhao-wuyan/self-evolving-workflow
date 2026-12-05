@@ -123,7 +123,7 @@ export function activeInstructionLabels(
   }
   for (const candidate of installHosts) {
     const target = scopeAndHost(root, 'user', candidate);
-    if (resolved === resolve(target.instructions) && isRegularDirectory(target.skillsDir)) {
+    if (resolved === resolve(target.instructions) && hasEvolveSkillFiles(target.skillsDir)) {
       labels.push('skills/');
     }
   }

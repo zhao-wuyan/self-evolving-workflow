@@ -129,6 +129,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
     includePathScoped: contextValues.includePathScoped, includeHistory: values.history, resolved: values.resolved,
     type: values.type, scene: values.scene, session: values['memory-session'] ?? values.session,
     limit, page, hop, knowledgeReads, fromSearchId: values['from-search'],
+    telemetrySession: values.session,
   };
 
   const stores: MemoryStore[] = [];
@@ -147,7 +148,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
       const memory = new MemoryStore(db, { namespace: values.namespace, readOnly: true });
       stores.push(memory);
       layers.push({
-        scope: 'project', wiki: new Wiki(frozen), memory,
+        scope: 'project', root: frozen, wiki: new Wiki(frozen), memory,
         memoryReader: new FrozenMemoryReader(frozen, db, values.namespace),
       });
       return new KnowledgeStore(layers);
@@ -164,6 +165,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
       const layerWiki = layerSources?.wiki ?? new Wiki(layerScope === 'project' ? values['wiki-root'] ?? layerRoot : layerRoot);
       layers.push({
         scope: layerScope,
+        root: layerRoot,
         wiki: writable || layerWiki.hasWiki() || layerWiki.readableIndexPath() ? layerWiki : undefined,
         memory: openMemory(layerRoot, !writable || layerScope !== writeScope, layerScope === 'project'),
         ...(layerSources?.memory && !(layerSources.memory instanceof MemoryStore) ? { memoryReader: layerSources.memory } : {}),

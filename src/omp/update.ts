@@ -59,10 +59,13 @@ function displayRel(root: string, path: string): string {
 }
 
 function summarizeStatusBucket(items: SkillInstallStatus[], force: boolean) {
-  const upgrade = items.filter(item => item.status === 'outdated' || (force && item.on_disk && item.status === 'up_to_date')).map(item => item.name);
+  const upgrade = items
+    .filter(item => item.status === 'outdated' || (force && item.on_disk && (item.status === 'up_to_date' || item.status === 'locally_modified')))
+    .map(item => item.name);
+  const preserved = force ? [] : items.filter(item => item.status === 'locally_modified').map(item => item.name);
   const install = items.filter(item => item.status === 'not_installed').map(item => item.name);
   const prune = items.filter(item => item.status === 'retired').map(item => item.name);
-  return { upgrade, install, prune, hasChanges: upgrade.length > 0 || install.length > 0 || prune.length > 0 };
+  return { upgrade, preserved, install, prune, hasChanges: upgrade.length > 0 || install.length > 0 || prune.length > 0 };
 }
 
 function detectDirtyPaths(root: string, dirs: string[]): string[] {
@@ -152,6 +155,7 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
     touchedDirs.push(target.skills_dir, target.agents_dir);
     previewLines.push(`• ${displayRel(root, target.skills_dir)}${target.host ? `（宿主：${target.host}）` : ''}`);
     if (skills.upgrade.length) previewLines.push(`  - 替换 Skills（${skills.upgrade.length}）：${skills.upgrade.join('、')}`);
+    if (skills.preserved.length) previewLines.push(`  - 保护本地自进化 Skills（${skills.preserved.length}，需 --force 覆盖）：${skills.preserved.join('、')}`);
     if (skills.install.length) previewLines.push(`  - 补装 Skills（${skills.install.length}）：${skills.install.join('、')}`);
     if (skills.prune.length) previewLines.push(`  - 清理退役旧包（${skills.prune.length}）：${skills.prune.join('、')}`);
     if (agents.hasChanges) {
