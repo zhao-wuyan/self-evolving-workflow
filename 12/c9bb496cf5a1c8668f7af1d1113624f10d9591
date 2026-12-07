@@ -1,0 +1,24 @@
+src/code.ts
+  h_7f727d5a3fe0e5 41-70,554-652
+src/http.ts
+  h_7f727d5a3fe0e5 25-28
+src/panel/cli-launch.ts
+  h_7f727d5a3fe0e5 3-7,51-57,62
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 17-28,32,82-90,199-201,227-232,325-329
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 317-325
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 1,8-13,236-329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "12c9bb496cf5a1c8668f7af1d1113624f10d9591",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}

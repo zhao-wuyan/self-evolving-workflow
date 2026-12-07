@@ -1,0 +1,24 @@
+src/closeout.ts
+  h_7f727d5a3fe0e5 210-211,213,216-224,227,269-282
+src/code.ts
+  h_7f727d5a3fe0e5 605-609,618-623
+src/upstream/llm.ts
+  h_7f727d5a3fe0e5 77-85
+test/knowledge-pipeline.test.mjs
+  h_7f727d5a3fe0e5 390-392
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 371-417
+test/prompts.test.mjs
+  h_7f727d5a3fe0e5 22,530-590
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "31cbb71531794173c2fac127c902dbe7f95d28c5",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}

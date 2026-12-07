@@ -1,0 +1,36 @@
+src/agent-memory-prompts.ts
+  h_7f727d5a3fe0e5 79-86
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 6-7,34,299,457-477,480,492,498,501,510,517,523,542,554,564,582-584,595
+src/cli/options.ts
+  h_7f727d5a3fe0e5 215-216
+src/closeout.ts
+  h_7f727d5a3fe0e5 5,8-9,19-79,112-119,121-142,144-242,247-252,257-263,266,270-285,287,289,291-322,326-333,336-394,789,803,807,818,821,845-848,868-873
+src/memory-config.ts
+  h_7f727d5a3fe0e5 305-319,330,345,367-368,378,426,555-558,573-575,591
+src/memory.ts
+  h_7f727d5a3fe0e5 175-185,192,1659-1660,1662-1671,1678-1687
+src/native-closeout.ts
+  h_7f727d5a3fe0e5 2,23,27,36,42,48,64-65,67-74,76-86,89-99
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 53-62,64,66,70,99,102,301
+src/panel/types.ts
+  h_7f727d5a3fe0e5 206
+src/upstream/llm.ts
+  h_7f727d5a3fe0e5 35-47,49,58,67-79,82-100
+test/knowledge-pipeline.test.mjs
+  h_7f727d5a3fe0e5 271-457
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 6,332-370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c301d9b09bf15940791a795cdefc418641e379b8",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
