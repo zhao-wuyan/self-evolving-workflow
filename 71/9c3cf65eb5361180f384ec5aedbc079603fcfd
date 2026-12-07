@@ -1,0 +1,22 @@
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 12,16-20,245-249,260-265,280,284,408-415
+src/panel/kb-service.ts
+  h_7f727d5a3fe0e5 21-23,25,36,39,44-64,71-76,90-94,157-178,220-224,252-257,272-276,284,366-431
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 165-170
+src/panel/types.ts
+  h_7f727d5a3fe0e5 16-25,58-63,107-124,131-133,147-149
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 418-539
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "719c3cf65eb5361180f384ec5aedbc079603fcfd",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
