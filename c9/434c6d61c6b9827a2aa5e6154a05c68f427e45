@@ -1,0 +1,106 @@
+.antigravity-plugin/plugin.json
+  h_7f727d5a3fe0e5 5
+.claude-plugin/marketplace.json
+  h_7f727d5a3fe0e5 13
+.claude-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.codex-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+AGENTS.md
+  h_7f727d5a3fe0e5 19,23
+CHANGELOG.md
+  h_7f727d5a3fe0e5 7,22-53
+README.md
+  h_7f727d5a3fe0e5 12
+package-lock.json
+  h_7f727d5a3fe0e5 3,9
+package.json
+  h_7f727d5a3fe0e5 3
+rules/AGENTS.md
+  h_7f727d5a3fe0e5 9,13
+skills/ew-knowledge-curate/SKILL.md
+  h_7f727d5a3fe0e5 4,6,24
+skills/ew-knowledge-curate/references/curation-playbook.md
+  h_7f727d5a3fe0e5 22,56-68,71-72
+skills/ew-knowledge/SKILL.md
+  h_7f727d5a3fe0e5 4,6,22-24
+skills/ew-knowledge/references/knowledge-route.md
+  h_7f727d5a3fe0e5 44-45,48-51
+skills/ew-knowledge/references/wiki-maintenance.md
+  h_7f727d5a3fe0e5 18,34,39-44
+src/agent-memory-prompts.ts
+  h_7f727d5a3fe0e5 11-12,30,79-86,90-99
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 6-7,30-34,199-203,316,474-494,497,509,515,518,527,534,540,559,571,581,599-601,612,724-765,833-835,842
+src/cli/options.ts
+  h_7f727d5a3fe0e5 28-29,86-93,223-224,258-267
+src/closeout.ts
+  h_7f727d5a3fe0e5 5,8-9,19-79,112-123,125-142,144-253,258-263,268-283,286,290-305,307,309,311-342,346-353,356-414,809,823,827,838,841,865-868,888-893
+src/code.ts
+  h_7f727d5a3fe0e5 41-70,554-659
+src/http.ts
+  h_7f727d5a3fe0e5 25-28
+src/index.ts
+  h_7f727d5a3fe0e5 18,44-73,104,107-108,111,113-114,118
+src/kb.ts
+  h_7f727d5a3fe0e5 9-12,14,49-53,92-98,141-152,202-204,212-224,398-401,410-414,466-474,587,594-613,657-671,734-736,854-859,907-911,947,989,991-1004,1086-1091,1186-1191,1308-1318
+src/knowledge-cli.ts
+  h_7f727d5a3fe0e5 81-89,140-142
+src/knowledge-decay.ts
+  h_7f727d5a3fe0e5 3-26,56,110-154
+src/knowledge-lint.ts
+  h_7f727d5a3fe0e5 28,53-56,97-101,105,131-134,342-343,345-357,360-364,387,404,413,415-418,426-429,433-444,461-463,503-506,534
+src/knowledge-telemetry.ts
+  h_7f727d5a3fe0e5 16,70,769-771,783-785,1303-1304,1306-1308
+src/memory-config.ts
+  h_7f727d5a3fe0e5 305-319,330,345,371,383,435,564-567,582-584,600
+src/memory-consolidate.ts
+  h_7f727d5a3fe0e5 1-1241
+src/memory-history.ts
+  h_7f727d5a3fe0e5 6,75-85
+src/memory.ts
+  h_7f727d5a3fe0e5 18-19,21,23,27,29-70,88-93,96,108-118,150-157,164-167,175-185,192,195-210,212-219,237-273,275-279,281-286,290-301,333-356,365-381,486,525,528-544,616-622,627-628,644-647,651-654,658-660,662-664,667-669,688-691,725,744-862,875-877,882,885,888-890,904-906,908,972-998,1003,1010,1019-1029,1034-1296,1308-1314,1319-1321,1348-1353,1359,1366,1375-1417,1454-1470,1481,1489-1490,1498,1524,1532,1573,1575-1576,1660-1661,1663-1672,1679-1688,1743-1746,1751-1752
+src/model-client.ts
+  h_7f727d5a3fe0e5 2,4,7,11,15
+src/native-closeout.ts
+  h_7f727d5a3fe0e5 2,23,27,36,42,48,64-65,67-74,76-86,89-99
+src/panel/cli-launch.ts
+  h_7f727d5a3fe0e5 3-7,51-57,62
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 17-28,32,82-90,199-201,227-232,325-329
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 53-62,64,66,70,99,102,301,327-335
+src/panel/types.ts
+  h_7f727d5a3fe0e5 206
+src/search-format.ts
+  h_7f727d5a3fe0e5 60,66-75,93-100,228-233,237-250,267-272,274,311-315,317,337-341,343,371-375,378-385
+src/search.ts
+  h_7f727d5a3fe0e5 435,454,458-468,617-622
+src/upstream/l1-extraction.ts
+  h_7f727d5a3fe0e5 388
+src/upstream/llm.ts
+  h_7f727d5a3fe0e5 35-47,49,58,67-88,91-109
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 1612-1767,1957-1991
+test/fuzzy-memory.test.mjs
+  h_7f727d5a3fe0e5 1-415
+test/knowledge-pipeline.test.mjs
+  h_7f727d5a3fe0e5 271-458
+test/memory-simulation.test.mjs
+  h_7f727d5a3fe0e5 1-348
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 1,6,9-14,237-416
+test/prompts.test.mjs
+  h_7f727d5a3fe0e5 16,23,34,46,93,104-105,536-596
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c9434c6d61c6b9827a2aa5e6154a05c68f427e45",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
