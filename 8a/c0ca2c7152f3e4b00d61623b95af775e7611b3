@@ -1,0 +1,114 @@
+.antigravity-plugin/plugin.json
+  h_7f727d5a3fe0e5 5
+.claude-plugin/marketplace.json
+  h_7f727d5a3fe0e5 13
+.claude-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.codex-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+AGENTS.md
+  h_7f727d5a3fe0e5 19,23
+CHANGELOG.md
+  h_7f727d5a3fe0e5 7-8,23-54
+README.md
+  h_7f727d5a3fe0e5 12
+package-lock.json
+  h_7f727d5a3fe0e5 3,9
+package.json
+  h_7f727d5a3fe0e5 3
+rules/AGENTS.md
+  h_7f727d5a3fe0e5 9,13
+skills/ew-knowledge-curate/SKILL.md
+  h_7f727d5a3fe0e5 4,6,24
+skills/ew-knowledge-curate/references/curation-playbook.md
+  h_7f727d5a3fe0e5 22,56-68,71-72
+skills/ew-knowledge/SKILL.md
+  h_7f727d5a3fe0e5 4,6,22-24
+skills/ew-knowledge/references/knowledge-route.md
+  h_7f727d5a3fe0e5 44-45,48-51
+skills/ew-knowledge/references/wiki-maintenance.md
+  h_7f727d5a3fe0e5 18,34,39-44
+src/agent-memory-prompts.ts
+  h_7f727d5a3fe0e5 11-12,30,79-86,90-99
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 6-7,30-34,199-203,316,474-494,497,509,515,518,527,534,540,559,571,581,599-601,612,724-765,833-835,842
+src/cli/options.ts
+  h_7f727d5a3fe0e5 28-29,86-93,223-224,258-267
+src/closeout.ts
+  h_7f727d5a3fe0e5 5,8-9,19-79,112-123,125-142,144-253,258-263,268-283,286,290-305,307,309,311-342,346-353,356-414,809,823,827,838,841,865-868,888-893
+src/code.ts
+  h_7f727d5a3fe0e5 41-70,554-659
+src/http.ts
+  h_7f727d5a3fe0e5 25-28
+src/index.ts
+  h_7f727d5a3fe0e5 18,44-73,104,107-108,111,113-114,118
+src/kb.ts
+  h_7f727d5a3fe0e5 9-12,14,49-53,92-98,141-152,202-204,212-224,398-401,410-414,466-474,587,594-613,657-671,734-736,854-859,907-911,947,989,991-1004,1086-1091,1186-1191,1308-1318
+src/knowledge-cli.ts
+  h_7f727d5a3fe0e5 81-89,140-142
+src/knowledge-decay.ts
+  h_7f727d5a3fe0e5 3-26,56,110-154
+src/knowledge-lint.ts
+  h_7f727d5a3fe0e5 28,53-56,97-101,105,131-134,342-343,345-357,360-364,387,404,413,415-418,426-429,433-444,461-463,503-506,534
+src/knowledge-telemetry.ts
+  h_7f727d5a3fe0e5 16,70,769-771,783-785,1303-1304,1306-1308
+src/memory-config.ts
+  h_7f727d5a3fe0e5 305-319,330,345,371,383,435,564-567,582-584,600
+src/memory-consolidate.ts
+  h_7f727d5a3fe0e5 1-1323
+src/memory-history.ts
+  h_7f727d5a3fe0e5 6,75-85
+src/memory.ts
+  h_7f727d5a3fe0e5 18-19,21,23,27,29-70,88-93,96,108-118,150-157,164-167,175-221,228,231-246,248-255,273-309,311-315,317-322,326-337,369-392,401-417,522,561,564-580,643-737,746-752,757-758,767-769,776-779,783-786,790-792,794-796,799-801,820-823,833-836,860,879-997,1010-1012,1017,1020,1023-1025,1039-1041,1043,1107-1133,1138,1145,1154-1164,1169-1451,1463-1469,1474-1476,1503-1508,1514,1521,1530-1572,1609-1625,1636,1644-1645,1653,1679,1687,1728,1730-1731,1815-1816,1818-1827,1834-1843,1898-1901,1906-1907
+src/model-client.ts
+  h_7f727d5a3fe0e5 2,4,7,11,15
+src/native-closeout.ts
+  h_7f727d5a3fe0e5 2,23,27,36,42,48,64-65,67-74,76-86,89-99
+src/omp/cli-bridge.ts
+  h_7f727d5a3fe0e5 50,54,67-68
+src/omp/extension.ts
+  h_7f727d5a3fe0e5 20,222
+src/panel/cli-launch.ts
+  h_7f727d5a3fe0e5 3-7,51-57,62
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 12,16-34,39,89-97,206-208,234-239,247-251,262-267,282,286,345-349,410-417
+src/panel/kb-service.ts
+  h_7f727d5a3fe0e5 21-23,25,36,39,44-64,71-76,90-94,157-178,220-224,252-257,272-276,284,366-431
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 53-62,64,66,70,99,102,151-154,168-173,310,336-344
+src/panel/types.ts
+  h_7f727d5a3fe0e5 16-25,58-63,107-124,131-133,147-149,245
+src/search-format.ts
+  h_7f727d5a3fe0e5 60,66-75,93-100,228-233,237-250,267-272,274,311-315,317,337-341,343,371-375,378-385
+src/search.ts
+  h_7f727d5a3fe0e5 435,454,458-468,617-622
+src/upstream/l1-extraction.ts
+  h_7f727d5a3fe0e5 388
+src/upstream/llm.ts
+  h_7f727d5a3fe0e5 35-47,49,58,67-88,91-109
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 1612-1767,1957-1991
+test/fuzzy-memory.test.mjs
+  h_7f727d5a3fe0e5 1-531
+test/knowledge-pipeline.test.mjs
+  h_7f727d5a3fe0e5 271-458
+test/memory-simulation.test.mjs
+  h_7f727d5a3fe0e5 1-348
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 314,318-319,1291-1298
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 1,6,9-14,112-116,242-588
+test/prompts.test.mjs
+  h_7f727d5a3fe0e5 16,23,34,46,93,104-105,536-596
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8ac0ca2c7152f3e4b00d61623b95af775e7611b3",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
