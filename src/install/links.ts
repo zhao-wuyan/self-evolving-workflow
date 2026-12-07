@@ -105,7 +105,6 @@ const hardlinkDrawbackNote = [
 function agentFileSha256(filePath: string): string {
   return sha256Hex(normalizeTextBytesForHash(readFileSync(filePath), filePath));
 }
-
 export const linkHostTargets: Readonly<Record<LinkHost, { skills: string; skillsManifest?: string; agents?: string; agentsNote?: string }>> = {
   agy: { skills: '.agents/skills', skillsManifest: '.agents/skills.json', agents: '.agents/agents' },
   claude: { skills: '.claude/skills', agents: '.claude/agents' },

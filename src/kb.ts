@@ -6,8 +6,12 @@ import { contentSha256, type KnowledgeOutcome, type KnowledgeReads } from './kno
 import {
   recordLineageEdge, recordQueryAndHits, recordUsageEvent, resolveConflictsForTargets, upsertConflict,
 } from './knowledge-telemetry.js';
-import type { MemoryLifecycleStatus, MemoryRecord, MemoryStore } from './memory.js';
+import type {
+  MemoryLifecycleStatus, MemoryRecord, MemoryRecordKind, MemoryStore,
+  MemorySynthesisMode, MemoryTier, MemoryTierPromotionEvent, MemoryTopicSummary,
+} from './memory.js';
 import type { MemoryReader } from './memory-reader.js';
+import { classifyMemoryDynamic, maybeAutoConsolidate } from './memory-consolidate.js';
 import { rrfMerge } from './upstream/search-utils.js';
 import { slugify } from './upstream/slug.js';
 import { applyWikiChange, proposeWikiChange } from './wiki-change.js';
@@ -42,6 +46,11 @@ export interface KnowledgeInput {
   session?: string;
   priority?: number;
   status?: KnowledgeStatus | MemoryLifecycleStatus;
+  tier?: MemoryTier;
+  recordKind?: MemoryRecordKind;
+  topic?: string;
+  tags?: string[];
+  synthesisMode?: MemorySynthesisMode;
   supersededBy?: string;
   supersedes?: string[];
   promotedFrom?: string[];
@@ -80,6 +89,13 @@ export interface KnowledgeFilters {
   type?: string;
   scene?: string;
   session?: string;
+  tier?: MemoryTier | 'top' | 'all';
+  recordKind?: MemoryRecordKind | 'all';
+  topic?: string;
+  tag?: string;
+  withinFuzzyId?: string;
+  expandFuzzy?: boolean;
+  includeMembers?: boolean;
   limit?: number;
   page?: number;
   hop?: number;
@@ -122,6 +138,18 @@ export interface KnowledgeRecord {
   scene?: string;
   session?: string;
   priority?: number;
+  tier?: MemoryTier;
+  recordKind?: MemoryRecordKind;
+  topic?: string;
+  tags?: string[];
+  synthesisMode?: MemorySynthesisMode;
+  tierUpdatedAt?: string;
+  cooldownUntil?: string;
+  fuzzyMemberCount?: number;
+  fuzzyTotalMemberCount?: number;
+  parentFuzzyIds?: string[];
+  expandedMembers?: KnowledgeRecord[];
+  fuzzyMembers?: Array<{ memberId: string; state: 'folded' | 'promoted' | 'detached'; addedAt: string; promotedAt?: string; member?: KnowledgeRecord }>;
   supersededBy?: string;
   exactValues?: string[];
   sourceMessageScope?: 'messages' | 'turn';
@@ -171,7 +199,9 @@ function memoryToRecord(record: MemoryRecord, scope: KnowledgeLayerScope, score?
     authority: 'unverified_episodic',
     scope,
     status: record.status === 'active' ? 'active' : 'deprecated',
-    title: record.type || 'episodic',
+    title: record.recordKind === 'fuzzy'
+      ? (record.topic ? `fuzzy:${record.topic}` : 'fuzzy_summary')
+      : (record.type || 'episodic'),
     snippet: makeSnippet(record.content),
     content: record.content,
     sources: record.sourceMessageIds,
@@ -179,6 +209,19 @@ function memoryToRecord(record: MemoryRecord, scope: KnowledgeLayerScope, score?
     scene: record.scene,
     session: record.session,
     priority: record.priority,
+    tier: record.tier,
+    recordKind: record.recordKind,
+    ...(record.topic ? { topic: record.topic } : {}),
+    ...(record.tags?.length ? { tags: record.tags } : {}),
+    ...(record.synthesisMode ? { synthesisMode: record.synthesisMode } : {}),
+    ...(record.tierUpdatedAt ? { tierUpdatedAt: record.tierUpdatedAt } : {}),
+    ...(record.cooldownUntil ? { cooldownUntil: record.cooldownUntil } : {}),
+    ...(record.fuzzyMemberCount !== undefined ? { fuzzyMemberCount: record.fuzzyMemberCount } : {}),
+    ...(record.fuzzyTotalMemberCount !== undefined ? { fuzzyTotalMemberCount: record.fuzzyTotalMemberCount } : {}),
+    ...(record.parentFuzzyIds?.length ? { parentFuzzyIds: record.parentFuzzyIds } : {}),
+    ...(record.expandedMembers?.length ? {
+      expandedMembers: record.expandedMembers.map(member => memoryToRecord(member, scope, member.score)),
+    } : {}),
     ...(record.supersededBy ? { supersededBy: record.supersededBy } : {}),
     ...(record.exactValues ? { exactValues: record.exactValues } : {}),
     ...(record.sourceMessageScope ? { sourceMessageScope: record.sourceMessageScope } : {}),
@@ -352,6 +395,10 @@ export class KnowledgeStore {
       for (const item of [...recent, ...matched]) {
         if (!existingMap.has(item.id)) existingMap.set(item.id, item);
       }
+      const existingClusters = layer.memory.listClusters('active');
+      const autoTax = (!input.topic || !input.tags?.length) && input.recordKind !== 'fuzzy'
+        ? classifyMemoryDynamic({ content, scene: input.scene, type: input.type }, existingClusters)
+        : undefined;
       const saved = await layer.memory.create({
         id: input.id,
         content,
@@ -360,6 +407,11 @@ export class KnowledgeStore {
         session: input.session,
         priority: input.priority,
         status: toMemoryStatus(input.status),
+        tier: input.tier,
+        recordKind: input.recordKind,
+        topic: input.topic ?? autoTax?.topic,
+        tags: input.tags ?? autoTax?.tags,
+        synthesisMode: input.synthesisMode,
         supersededBy: input.supersededBy,
         sourceMessageIds: input.sourceMessageIds ?? input.sources,
       });
@@ -392,7 +444,6 @@ export class KnowledgeStore {
           });
           resolveConflictsForTargets(tRoot, {
             entryIds: [oldId],
-            counterpartId: saved.id,
             status: 'resolved_superseded',
             rationale: `Superseded by ${saved.id}`,
           });
@@ -411,6 +462,15 @@ export class KnowledgeStore {
             evidence: [...saved.sourceMessageIds, ...(conflict.sources ?? [])],
           });
         }
+      }
+      try {
+        await maybeAutoConsolidate(layer.memory, {
+          telemetryRoot: tRoot,
+          scope: layer.scope,
+          throttleKey: tRoot ? `${tRoot}:${layer.scope}` : layer.scope,
+        });
+      } catch (error) {
+        console.warn(`[evolve:kb] Auto-consolidation skipped: ${error instanceof Error ? error.message : String(error)}`);
       }
       const record = memoryToRecord(saved, layer.scope);
       return conflicts.length ? { ...record, conflicts } : record;
@@ -524,14 +584,33 @@ export class KnowledgeStore {
           memoryRecord = memoryToRecord(remote as MemoryRecord, layer.scope);
         }
       }
+      let promotionEvent: MemoryTierPromotionEvent | undefined;
       if (!memoryRecord && wantMemory && layer.memory) {
         const found = layer.memory.get(key, { ...readOpts, trackUsage: false });
         if (found) {
           const memoryAsKnowledgeStatus = found.status === 'active' ? 'active' : 'deprecated';
           const statusAllowsMemory = !filters.status || filters.status === 'all' || filters.status === memoryAsKnowledgeStatus;
           if (statusAllowsMemory) {
-            const tracked = trackUsage || filters.knowledgeReads ? layer.memory.get(key, readOpts) : found;
-            if (tracked) memoryRecord = memoryToRecord(tracked, layer.scope);
+            const tracked = trackUsage || filters.knowledgeReads
+              ? layer.memory.get(key, {
+                  ...readOpts,
+                  nowMs: filters.nowMs,
+                  onPromote: event => { promotionEvent = event; },
+                })
+              : found;
+            if (tracked) {
+              memoryRecord = memoryToRecord(tracked, layer.scope);
+              if (filters.includeMembers && tracked.recordKind === 'fuzzy') {
+                memoryRecord.fuzzyMembers = layer.memory.getFuzzyMembers(tracked.id, { state: 'all', includeRecords: true })
+                  .map(item => ({
+                    memberId: item.memberId,
+                    state: item.state,
+                    addedAt: item.addedAt,
+                    ...(item.promotedAt ? { promotedAt: item.promotedAt } : {}),
+                    ...(item.member ? { member: memoryToRecord(item.member, layer.scope) } : {}),
+                  }));
+              }
+            }
           }
         }
       }
@@ -575,6 +654,21 @@ export class KnowledgeStore {
             sessionId: filters.telemetrySession ?? filters.session,
             runId: filters.telemetryRunId,
           });
+          if (promotionEvent) {
+            const parents = promotionEvent.parentFuzzyIds.length ? promotionEvent.parentFuzzyIds : [memoryRecord.rawId];
+            for (const parentId of parents) {
+              if (parentId === memoryRecord.rawId) continue;
+              recordLineageEdge(tRoot, {
+                fromId: parentId,
+                fromKind: 'memory',
+                toId: memoryRecord.rawId,
+                toKind: 'memory',
+                relation: 'promotes_tier',
+                scope: layer.scope,
+                rationale: `Promoted ${promotionEvent.fromTier} -> ${promotionEvent.toTier} on ${promotionEvent.reason}`,
+              });
+            }
+          }
         }
         return memoryRecord;
       }
@@ -637,6 +731,9 @@ export class KnowledgeStore {
           ...(input.session !== undefined ? { session: input.session } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+          ...(input.tier !== undefined ? { tier: input.tier } : {}),
+          ...(input.topic !== undefined ? { topic: input.topic } : {}),
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
           ...(input.supersededBy !== undefined ? { supersededBy: input.supersededBy } : {}),
           ...(sourceMessageIds !== undefined ? { sourceMessageIds } : {}),
         });
@@ -658,7 +755,6 @@ export class KnowledgeStore {
               });
               resolveConflictsForTargets(tRoot, {
                 entryIds: [resolved.id],
-                counterpartId: updated.id,
                 status: 'resolved_superseded',
                 rationale: `Superseded by ${updated.id}`,
               });
@@ -755,8 +851,12 @@ export class KnowledgeStore {
     const { limit, page, episodicScene, wikiContext } = validateFilters(filters);
     const offset = pageOffset(page, limit);
     const statusFilter = filters.status ?? (filters.includeHistory ? 'all' : 'active');
-    const includeWiki = filters.kind !== 'episodic' &&
-      filters.type === undefined && filters.scene === undefined && filters.session === undefined;
+    const hasMemoryOnlyFilters = Boolean(
+      filters.type !== undefined || filters.scene !== undefined || filters.session !== undefined ||
+      filters.tier !== undefined || filters.recordKind !== undefined || filters.topic !== undefined ||
+      filters.tag !== undefined || filters.withinFuzzyId !== undefined,
+    );
+    const includeWiki = filters.kind !== 'episodic' && !hasMemoryOnlyFilters;
     const hasWikiOnlyFilters = Boolean(
       filters.categories?.length || filters.keyword ||
       filters.paths?.length || filters.includePathScoped,
@@ -804,6 +904,11 @@ export class KnowledgeStore {
             scene: episodicScene,
             session: filters.session,
             status: memoryStatusFilter,
+            tier: filters.tier,
+            recordKind: filters.recordKind,
+            topic: filters.topic,
+            tag: filters.tag,
+            withinFuzzyId: filters.withinFuzzyId,
           });
           for (const rec of batch.results) {
             if (seenMemory.has(rec.id)) continue;
@@ -839,7 +944,7 @@ export class KnowledgeStore {
     id: string,
     outcome: KnowledgeOutcome,
     scope: KnowledgeScope = 'local',
-    details?: { contentSha256?: string; evidence?: readonly string[]; sessionId?: string; runId?: string; fromSearchId?: string },
+    details?: { contentSha256?: string; evidence?: readonly string[]; sessionId?: string; runId?: string; fromSearchId?: string; now?: string },
   ): boolean {
     for (const layer of this.layersForScope(scope)) {
       const tRoot = this.layerRoot(layer);
@@ -881,8 +986,22 @@ export class KnowledgeStore {
       }
       const memRecord = layer.memory?.get(id, { trackUsage: false });
       if (memRecord && layer.memory) {
-        layer.memory.recordFeedback(memRecord.id, outcome);
+        const promotion = layer.memory.recordFeedback(memRecord.id, outcome, details?.now);
         if (tRoot) {
+          if (promotion) {
+            for (const parentId of promotion.parentFuzzyIds) {
+              if (parentId === memRecord.id) continue;
+              recordLineageEdge(tRoot, {
+                fromId: parentId,
+                fromKind: 'memory',
+                toId: memRecord.id,
+                toKind: 'memory',
+                relation: 'promotes_tier',
+                scope: layer.scope,
+                rationale: `Promoted ${promotion.fromTier} -> ${promotion.toTier} on feedback:${outcome}`,
+              });
+            }
+          }
           recordUsageEvent(tRoot, {
             eventType: 'feedback',
             knowledgeId: memRecord.id,
@@ -964,8 +1083,12 @@ export class KnowledgeStore {
     const offset = pageOffset(page, limit);
     const statusFilter = filters.status ?? (filters.includeHistory ? 'all' : 'active');
     const includeHistory = Boolean(filters.includeHistory) || statusFilter !== 'active';
-    const includeWiki = filters.kind !== 'episodic' &&
-      filters.type === undefined && filters.scene === undefined && filters.session === undefined;
+    const hasMemoryOnlyFilters = Boolean(
+      filters.type !== undefined || filters.scene !== undefined || filters.session !== undefined ||
+      filters.tier !== undefined || filters.recordKind !== undefined || filters.topic !== undefined ||
+      filters.tag !== undefined || filters.withinFuzzyId !== undefined,
+    );
+    const includeWiki = filters.kind !== 'episodic' && !hasMemoryOnlyFilters;
     const hasWikiOnlyFilters = Boolean(
       filters.categories?.length || filters.keyword ||
       filters.paths?.length || filters.includePathScoped,
@@ -1060,6 +1183,12 @@ export class KnowledgeStore {
             scene: episodicScene,
             session: filters.session,
             status: memoryStatusFilter,
+            tier: filters.tier,
+            recordKind: filters.recordKind,
+            topic: filters.topic,
+            tag: filters.tag,
+            withinFuzzyId: filters.withinFuzzyId,
+            expandFuzzy: filters.expandFuzzy,
             nowMs: filters.nowMs,
             applyDecay: filters.applyDecay,
             trackUsage: false,
@@ -1175,5 +1304,16 @@ export class KnowledgeStore {
       results,
       pagination: pagination(page, limit, ranked.length > offset + limit),
     };
+  }
+
+  listTopics(scope: KnowledgeScope = 'local'): Array<MemoryTopicSummary & { scope: KnowledgeLayerScope }> {
+    const out: Array<MemoryTopicSummary & { scope: KnowledgeLayerScope }> = [];
+    for (const layer of this.layersForScope(scope)) {
+      if (!layer.memory) continue;
+      for (const item of layer.memory.listTopics()) {
+        out.push({ ...item, scope: layer.scope });
+      }
+    }
+    return out.sort((a, b) => b.total - a.total || a.topic.localeCompare(b.topic));
   }
 }
