@@ -413,3 +413,119 @@ test('CLI supports kb consolidate, kb topics, --within drilldown, --members, pro
     for (const l of unifiedStore.getLayers()) l.memory?.close();
   }
 });
+
+test('consolidateMemories does not resurrect a fuzzy record deleted during LLM absorption', async t => {
+  let memory;
+  const dir = await makeTempDir(t, 'evolve-fuzzy-race-del-', () => memory?.close());
+  memory = new MemoryStore(join(dir, 'memory.db'));
+
+  for (let i = 1; i <= 3; i++) {
+    await memory.create({
+      id: `del-seed-${i}`,
+      content: `SQLite WAL checkpoint tuning rule ${i} for panel concurrency`,
+      topic: 'sqlite-wal',
+      tags: ['sqlite', 'wal'],
+    });
+  }
+  const seedReport = await consolidateMemories(memory, {
+    mode: 'extractive',
+    minClusterSize: 3,
+    forceFold: true,
+  });
+  assert.equal(seedReport.summary.fuzzy_created, 1);
+  const fuzzyId = seedReport.actions[0].fuzzyId;
+
+  // 新增一条待吸收成员，随后在 LLM 等待期间模拟并发删除该模糊记忆
+  await memory.create({
+    id: 'del-extra-4',
+    content: 'SQLite WAL autocheckpoint interval rule 4 for panel concurrency',
+    topic: 'sqlite-wal',
+    tags: ['sqlite', 'wal'],
+  });
+
+  let deletedDuringLlm = false;
+  const racingLlm = {
+    async chat() {
+      if (!deletedDuringLlm) {
+        deletedDuringLlm = true;
+        assert.equal(memory.delete(fuzzyId), true);
+      }
+      return JSON.stringify({
+        topic: 'sqlite-wal',
+        tags: ['sqlite', 'wal'],
+        summary: 'Consolidated SQLite WAL concurrency rules.',
+        conflict_ids: [],
+      });
+    },
+  };
+
+  const report = await consolidateMemories(memory, {
+    mode: 'llm',
+    minClusterSize: 3,
+    forceFold: true,
+    llm: racingLlm,
+  });
+
+  assert.equal(deletedDuringLlm, true);
+  assert.equal(report.summary.fuzzy_updated, 0);
+  assert.equal(memory.get(fuzzyId, { trackUsage: false }), undefined, 'Deleted fuzzy record must not be recreated');
+  const extra = memory.get('del-extra-4', { trackUsage: false });
+  assert.ok(extra);
+  assert.notEqual(extra.tier, 'deep', 'New member must not be folded into a deleted fuzzy record');
+});
+
+test('consolidateMemories excludes concurrently modified members during LLM synthesis without folding stale content', async t => {
+  let memory;
+  const dir = await makeTempDir(t, 'evolve-fuzzy-race-upd-', () => memory?.close());
+  memory = new MemoryStore(join(dir, 'memory.db'));
+
+  for (let i = 1; i <= 4; i++) {
+    await memory.create({
+      id: `upd-race-${i}`,
+      content: `HTTP proxy retry policy note ${i} for upstream worker timeout`,
+      topic: 'http-proxy',
+      tags: ['http', 'proxy', 'retry'],
+    });
+  }
+
+  let llmCalls = 0;
+  const racingLlm = {
+    async chat() {
+      llmCalls++;
+      if (llmCalls === 1) {
+        // 首次 LLM 等待期间，并发修改 upd-race-4 的内容
+        await memory.update('upd-race-4', {
+          content: 'UPDATED LIVE: HTTP proxy must never auto-retry non-idempotent POST requests',
+        });
+      }
+      return JSON.stringify({
+        topic: 'http-proxy',
+        tags: ['http', 'proxy', 'retry'],
+        summary: `Proxy retry policy synthesis pass ${llmCalls}.`,
+        conflict_ids: [],
+      });
+    },
+  };
+
+  const report = await consolidateMemories(memory, {
+    mode: 'llm',
+    minClusterSize: 3,
+    forceFold: true,
+    llm: racingLlm,
+  });
+
+  assert.equal(llmCalls, 2, 'Should re-synthesize once excluding the concurrently updated member');
+  assert.equal(report.summary.fuzzy_created, 1);
+  assert.equal(report.summary.members_folded, 3);
+  const createdAction = report.actions.find(a => a.action === 'create');
+  assert.ok(createdAction);
+  assert.equal(createdAction.memberIds.includes('upd-race-4'), false);
+
+  const updatedMember = memory.get('upd-race-4', { trackUsage: false });
+  assert.ok(updatedMember);
+  assert.notEqual(updatedMember.tier, 'deep', 'Concurrently modified member must not be folded under stale summary');
+  assert.match(updatedMember.content, /UPDATED LIVE/);
+  assert.equal(memory.get('upd-race-1', { trackUsage: false })?.tier, 'deep');
+  assert.equal(memory.get('upd-race-2', { trackUsage: false })?.tier, 'deep');
+  assert.equal(memory.get('upd-race-3', { trackUsage: false })?.tier, 'deep');
+});

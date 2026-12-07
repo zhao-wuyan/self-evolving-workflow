@@ -148,7 +148,10 @@ export class PanelTriageService {
         .filter(s => s.status === 'idle' || s.status === 'running')
         .length;
       const hostSessions = (await discoverHostTranscripts(ctx.root).catch(() => [])).length;
-      const lint = lintKnowledge({ root: ctx.root, scope: scopeInput, layers });
+      const scopedLayers = scopeInput === 'local'
+        ? layers
+        : layers.filter(layer => layer.scope === scopeInput);
+      const lint = lintKnowledge({ root: ctx.root, scope: scopeInput, layers: scopedLayers });
 
       return {
         schema_version: 'evolve-panel-overview/1.0',
@@ -162,6 +165,12 @@ export class PanelTriageService {
           constraints: constraintsCount,
           references: referencesCount,
           episodic: episodicCount,
+          episodicByTier: {
+            hot: lint.summary.episodic_hot,
+            warm: lint.summary.episodic_warm,
+            fuzzy: lint.summary.episodic_fuzzy,
+            deep: lint.summary.episodic_deep,
+          },
           pendingChanges,
           openConflicts,
           openReminders,

@@ -4,6 +4,7 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 
 ## [Unreleased]
 
+- 提前合入上游 PR #6（`ae4421a`）：在 Panel HTTP API（`src/panel/`）增量暴露 v0.11 分层与模糊记忆能力（`capabilities` 新增 `kb-tiers` / `kb-consolidate`、`overview.counts.episodicByTier`、`/api/v1/kb/list|search|item` 层级与模糊下钻参数、新增 `GET /api/v1/kb/topics` 与 `POST /api/v1/kb/consolidate`），并加固分层计数作用域与模糊聚簇事务提交，保持内置 Panel UI 100% 向后兼容。
 - 同步上游 v0.11.0–v0.12.0（`a45ad51`）：合入分层与多归属模糊记忆聚合（`hot / warm / fuzzy / deep`、`evolve kb consolidate|topics`、簇内下钻 `--within` / `--members` / `--expand-fuzzy` 与读后升温）、Windows AGY `entries` 模式受管 `.agents/skills.json` 清单（PR #4）以及 Orca 插件托管契约、Harvest 流式进度与可选批量比对（PR #5），同时保留 OpenViking 集成、核心 Skill 中文触发前缀与 `omp` 宿主支持。
 - 同步上游 v0.10.0（`7145023`）：合入 Evolve Studio 控制台与 SEP-1865 MCP App（`evolve kb ui|mcp`、`evolve session ui`）、知识遥测与可扩展导出（`evolve kb analytics|conflicts|lineage|export`、`ew-knowledge-curate`）、双轨 `ew-prototype`（v0.2.0）与 `ew-impeccable` 契约对齐、以及本地自进化保护与多 worktree 软链刷新，同时保留 OpenViking 集成、核心 Skill 中文触发前缀、`.agents/skills.json` 受管清单与 `omp` 宿主支持。
 - 同步上游 v0.9.1–v0.9.2（`9f0adaf`）：默认无 `--host` 项目级安装路径切换为 `.agents/skills/`（保留旧版 `skills/` 状态检测与升级兼容）、同步 `impeccable.mjs` 多路径解析与 `ew-swarm` 编排优化，保留 `.agents/skills.json` 受管清单、OpenViking 集成、核心 Skill 中文触发前缀与 `omp` 宿主支持。

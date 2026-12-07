@@ -14,7 +14,12 @@ import {
   upsertConflict,
 } from './knowledge-telemetry.js';
 import { exactMemoryValues } from './memory-evidence.js';
-import type { MemoryRecord, MemoryStore, MemorySynthesisMode } from './memory.js';
+import type {
+  ExpectedMemberSnapshot,
+  MemoryRecord,
+  MemoryStore,
+  MemorySynthesisMode,
+} from './memory.js';
 import { chatWithFormatRetry, type LlmClient } from './upstream/llm.js';
 import { slugify } from './upstream/slug.js';
 import { STOP_WORDS, tokenizeWiki } from './wiki-tokens.js';
@@ -960,6 +965,25 @@ export async function consolidateMemories(
     }
   };
 
+  const toMemberSnapshot = (member: MemoryRecord): ExpectedMemberSnapshot => ({
+    id: member.id,
+    version: member.version,
+    content: member.content,
+    tier: member.tier,
+    ...(member.cooldownUntil ? { cooldownUntil: member.cooldownUntil } : {}),
+  });
+
+  const isFreshFoldMemberUsable = (member: MemoryRecord): boolean => {
+    if (member.status !== 'active' || member.recordKind !== 'atomic') return false;
+    if (foldedMemberParentCounts.has(member.id)) return true;
+    if (member.tier === 'deep') return false;
+    if (!options.forceFold && member.cooldownUntil) {
+      const untilMs = Date.parse(member.cooldownUntil);
+      if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
+    }
+    return true;
+  };
+
   // 7a. 处理增量吸收到现有模糊记忆
   const touchedExistingFuzzyIds = new Set<string>();
   for (const [fuzzyId, addedIds] of absorbAdditions) {
@@ -967,141 +991,190 @@ export async function consolidateMemories(
     if (!fuzzy) continue;
     touchedExistingFuzzyIds.add(fuzzyId);
     const existingIds = fuzzyExistingMemberIds.get(fuzzyId) ?? [];
+    const existingIdSet = new Set(existingIds);
     const combinedIds = [...new Set([...existingIds, ...addedIds])];
-    const memberRecords = combinedIds
-      .map(id => candidateById.get(id) ?? memory.get(id, { trackUsage: false }))
-      .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active'));
-    const synth = await synthesizeCluster(memberRecords, fuzzy.topic);
-    if (synth.acceptedMembers.length < minClusterSize) continue;
-    const acceptedIds = synth.acceptedMembers.map(m => m.id);
-    const acceptedAdded = addedIds.filter(id => acceptedIds.includes(id));
-    if (!acceptedAdded.length) continue;
+    const excludedIds = new Set<string>();
 
-    usedModes.add(synth.synthesisMode);
-    for (const id of acceptedAdded) {
-      foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
-    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const latestFuzzy = dryRun ? fuzzy : memory.get(fuzzyId, { trackUsage: false });
+      if (!latestFuzzy || latestFuzzy.status !== 'active' || latestFuzzy.recordKind !== 'fuzzy') break;
 
-    if (!dryRun) {
-      await memory.put({
-        id: fuzzy.id,
-        content: synth.content,
-        type: 'fuzzy_summary',
-        scene: fuzzy.scene || synth.topic,
-        session: fuzzy.session,
-        priority: Math.max(fuzzy.priority, ...synth.acceptedMembers.map(m => Math.min(80, m.priority))),
-        status: 'active',
-        tier: 'fuzzy',
-        recordKind: 'fuzzy',
+      const memberRecords = combinedIds
+        .filter(id => !excludedIds.has(id))
+        .map(id => (dryRun ? (candidateById.get(id) ?? memory.get(id, { trackUsage: false })) : memory.get(id, { trackUsage: false })))
+        .filter((item): item is MemoryRecord => {
+          if (!item || item.status !== 'active' || item.recordKind !== 'atomic') return false;
+          if (!dryRun && !existingIdSet.has(item.id) && !isFreshFoldMemberUsable(item)) return false;
+          return true;
+        });
+      if (memberRecords.length < minClusterSize) break;
+      const availableRecordIds = new Set(memberRecords.map(m => m.id));
+      const remainingAddedIds = addedIds.filter(id => availableRecordIds.has(id));
+      if (!remainingAddedIds.length) break;
+
+      const synth = await synthesizeCluster(memberRecords, latestFuzzy.topic);
+      if (synth.acceptedMembers.length < minClusterSize) break;
+      const acceptedIds = synth.acceptedMembers.map(m => m.id);
+      const acceptedAdded = remainingAddedIds.filter(id => acceptedIds.includes(id));
+      if (!acceptedAdded.length) break;
+
+      if (!dryRun) {
+        const commit = await memory.commitFuzzyConsolidation({
+          fuzzyInput: {
+            id: latestFuzzy.id,
+            content: synth.content,
+            type: 'fuzzy_summary',
+            scene: latestFuzzy.scene || synth.topic,
+            session: latestFuzzy.session,
+            priority: Math.max(latestFuzzy.priority, ...synth.acceptedMembers.map(m => Math.min(80, m.priority))),
+            status: 'active',
+            tier: 'fuzzy',
+            recordKind: 'fuzzy',
+            topic: synth.topic,
+            tags: synth.tags,
+            synthesisMode: synth.synthesisMode,
+            exactValues: synth.exactValues,
+            sourceMessageIds: [...new Set([...latestFuzzy.sourceMessageIds, ...synth.acceptedMembers.flatMap(m => m.sourceMessageIds)])].slice(0, 100),
+          },
+          expectedFuzzy: { id: latestFuzzy.id, version: latestFuzzy.version },
+          expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
+          linkMemberIds: acceptedAdded,
+          foldMembers: true,
+          cluster: {
+            id: slugify(synth.topic) || latestFuzzy.id,
+            name: synth.topic,
+            keywords: synth.tags,
+          },
+          now: nowIso,
+        });
+        if (!commit.committed) {
+          if (commit.reason === 'members_changed' && attempt === 0 && commit.changedMemberIds?.length) {
+            for (const changedId of commit.changedMemberIds) excludedIds.add(changedId);
+            continue;
+          }
+          break;
+        }
+        if (options.telemetryRoot) {
+          for (const memberId of acceptedAdded) {
+            recordLineageEdge(options.telemetryRoot, {
+              fromId: latestFuzzy.id,
+              fromKind: 'memory',
+              toId: memberId,
+              toKind: 'memory',
+              relation: 'consolidates',
+              scope,
+              rationale: `Absorbed into fuzzy memory (${synth.synthesisMode})`,
+              now: nowIso,
+            });
+          }
+        }
+      }
+
+      usedModes.add(synth.synthesisMode);
+      for (const id of acceptedAdded) {
+        foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
+      }
+
+      actions.push({
+        action: 'absorb',
+        fuzzyId: latestFuzzy.id,
         topic: synth.topic,
         tags: synth.tags,
         synthesisMode: synth.synthesisMode,
-        exactValues: synth.exactValues,
-        sourceMessageIds: [...new Set([...fuzzy.sourceMessageIds, ...synth.acceptedMembers.flatMap(m => m.sourceMessageIds)])].slice(0, 100),
+        memberIds: acceptedIds,
+        addedMemberIds: acceptedAdded,
+        summaryPreview: clipSentence(synth.content, 160),
+        ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
       });
-      memory.linkFuzzyMembers(fuzzy.id, acceptedAdded, { foldMembers: true, now: nowIso });
-      memory.upsertCluster({
-        id: slugify(synth.topic) || fuzzy.id,
-        name: synth.topic,
-        keywords: synth.tags,
-        now: nowIso,
-      });
-      if (options.telemetryRoot) {
-        for (const memberId of acceptedAdded) {
-          recordLineageEdge(options.telemetryRoot, {
-            fromId: fuzzy.id,
-            fromKind: 'memory',
-            toId: memberId,
-            toKind: 'memory',
-            relation: 'consolidates',
-            scope,
-            rationale: `Absorbed into fuzzy memory (${synth.synthesisMode})`,
-            now: nowIso,
-          });
-        }
-      }
+      break;
     }
-
-    actions.push({
-      action: 'absorb',
-      fuzzyId: fuzzy.id,
-      topic: synth.topic,
-      tags: synth.tags,
-      synthesisMode: synth.synthesisMode,
-      memberIds: acceptedIds,
-      addedMemberIds: acceptedAdded,
-      summaryPreview: clipSentence(synth.content, 160),
-      ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
-    });
   }
 
   // 7b. 创建新的模糊记忆
   for (const memberIds of qualifiedNewClusters) {
-    const memberRecords = [...new Set(memberIds)]
-      .map(id => candidateById.get(id))
-      .filter((item): item is MemoryRecord => Boolean(item));
-    if (memberRecords.length < minClusterSize) continue;
-    const synth = await synthesizeCluster(memberRecords);
-    if (synth.acceptedMembers.length < minClusterSize) continue;
-    const acceptedIds = synth.acceptedMembers.map(m => m.id);
-    const fuzzyId = stableFuzzyId(synth.topic, acceptedIds);
+    const uniqueMemberIds = [...new Set(memberIds)];
+    const excludedIds = new Set<string>();
 
-    usedModes.add(synth.synthesisMode);
-    for (const id of acceptedIds) {
-      foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
-    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const memberRecords = uniqueMemberIds
+        .filter(id => !excludedIds.has(id))
+        .map(id => (dryRun ? candidateById.get(id) : memory.get(id, { trackUsage: false })))
+        .filter((item): item is MemoryRecord => Boolean(item && (dryRun || isFreshFoldMemberUsable(item))));
+      if (memberRecords.length < minClusterSize) break;
+      const synth = await synthesizeCluster(memberRecords);
+      if (synth.acceptedMembers.length < minClusterSize) break;
+      const acceptedIds = synth.acceptedMembers.map(m => m.id);
+      const fuzzyId = stableFuzzyId(synth.topic, acceptedIds);
 
-    if (!dryRun) {
-      await memory.put({
-        id: fuzzyId,
-        content: synth.content,
-        type: 'fuzzy_summary',
-        scene: synth.topic,
-        session: synth.acceptedMembers[0]?.session ?? '',
-        priority: Math.max(...synth.acceptedMembers.map(m => Math.min(80, m.priority))),
-        status: 'active',
-        tier: 'fuzzy',
-        recordKind: 'fuzzy',
+      if (!dryRun) {
+        const commit = await memory.commitFuzzyConsolidation({
+          fuzzyInput: {
+            id: fuzzyId,
+            content: synth.content,
+            type: 'fuzzy_summary',
+            scene: synth.topic,
+            session: synth.acceptedMembers[0]?.session ?? '',
+            priority: Math.max(...synth.acceptedMembers.map(m => Math.min(80, m.priority))),
+            status: 'active',
+            tier: 'fuzzy',
+            recordKind: 'fuzzy',
+            topic: synth.topic,
+            tags: synth.tags,
+            synthesisMode: synth.synthesisMode,
+            exactValues: synth.exactValues,
+            sourceMessageIds: [...new Set(synth.acceptedMembers.flatMap(m => m.sourceMessageIds))].slice(0, 100),
+          },
+          expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
+          linkMemberIds: acceptedIds,
+          foldMembers: true,
+          cluster: {
+            id: slugify(synth.topic) || fuzzyId,
+            name: synth.topic,
+            keywords: synth.tags,
+          },
+          now: nowIso,
+        });
+        if (!commit.committed) {
+          if (commit.reason === 'members_changed' && attempt === 0 && commit.changedMemberIds?.length) {
+            for (const changedId of commit.changedMemberIds) excludedIds.add(changedId);
+            continue;
+          }
+          break;
+        }
+        if (options.telemetryRoot) {
+          for (const memberId of acceptedIds) {
+            recordLineageEdge(options.telemetryRoot, {
+              fromId: fuzzyId,
+              fromKind: 'memory',
+              toId: memberId,
+              toKind: 'memory',
+              relation: 'consolidates',
+              scope,
+              rationale: `Consolidated into fuzzy memory (${synth.synthesisMode})`,
+              now: nowIso,
+            });
+          }
+        }
+      }
+
+      usedModes.add(synth.synthesisMode);
+      for (const id of acceptedIds) {
+        foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
+      }
+
+      actions.push({
+        action: 'create',
+        fuzzyId,
         topic: synth.topic,
         tags: synth.tags,
         synthesisMode: synth.synthesisMode,
-        exactValues: synth.exactValues,
-        sourceMessageIds: [...new Set(synth.acceptedMembers.flatMap(m => m.sourceMessageIds))].slice(0, 100),
+        memberIds: acceptedIds,
+        addedMemberIds: acceptedIds,
+        summaryPreview: clipSentence(synth.content, 160),
+        ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
       });
-      memory.linkFuzzyMembers(fuzzyId, acceptedIds, { foldMembers: true, now: nowIso });
-      memory.upsertCluster({
-        id: slugify(synth.topic) || fuzzyId,
-        name: synth.topic,
-        keywords: synth.tags,
-        now: nowIso,
-      });
-      if (options.telemetryRoot) {
-        for (const memberId of acceptedIds) {
-          recordLineageEdge(options.telemetryRoot, {
-            fromId: fuzzyId,
-            fromKind: 'memory',
-            toId: memberId,
-            toKind: 'memory',
-            relation: 'consolidates',
-            scope,
-            rationale: `Consolidated into fuzzy memory (${synth.synthesisMode})`,
-            now: nowIso,
-          });
-        }
-      }
+      break;
     }
-
-    actions.push({
-      action: 'create',
-      fuzzyId,
-      topic: synth.topic,
-      tags: synth.tags,
-      synthesisMode: synth.synthesisMode,
-      memberIds: acceptedIds,
-      addedMemberIds: acceptedIds,
-      summaryPreview: clipSentence(synth.content, 160),
-      ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
-    });
   }
 
   // 7c. LLM 精炼升级既有的 extractive 模糊记忆
@@ -1110,40 +1183,49 @@ export async function consolidateMemories(
     for (const fuzzy of activeFuzzies) {
       if (touchedExistingFuzzyIds.has(fuzzy.id)) continue;
       if (fuzzy.synthesisMode === 'llm') continue;
-      const members = memory.getFuzzyMembers(fuzzy.id, { state: 'folded', includeRecords: true })
+      const latestFuzzy = dryRun ? fuzzy : memory.get(fuzzy.id, { trackUsage: false });
+      if (!latestFuzzy || latestFuzzy.status !== 'active' || latestFuzzy.recordKind !== 'fuzzy' || latestFuzzy.synthesisMode === 'llm') {
+        continue;
+      }
+      const members = memory.getFuzzyMembers(latestFuzzy.id, { state: 'folded', includeRecords: true })
         .map(item => item.member)
-        .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active'));
+        .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active' && item.recordKind === 'atomic'));
       if (members.length < minClusterSize) continue;
-      const synth = await synthesizeCluster(members, fuzzy.topic);
+      const synth = await synthesizeCluster(members, latestFuzzy.topic);
       if (synth.synthesisMode !== 'llm' || synth.acceptedMembers.length < minClusterSize) continue;
-      usedModes.add('llm');
       if (!dryRun) {
-        await memory.put({
-          id: fuzzy.id,
-          content: synth.content,
-          type: 'fuzzy_summary',
-          scene: fuzzy.scene || synth.topic,
-          session: fuzzy.session,
-          priority: fuzzy.priority,
-          status: 'active',
-          tier: 'fuzzy',
-          recordKind: 'fuzzy',
-          topic: synth.topic,
-          tags: synth.tags,
-          synthesisMode: 'llm',
-          exactValues: synth.exactValues,
-          sourceMessageIds: fuzzy.sourceMessageIds,
-        });
-        memory.upsertCluster({
-          id: slugify(synth.topic) || fuzzy.id,
-          name: synth.topic,
-          keywords: synth.tags,
+        const commit = await memory.commitFuzzyConsolidation({
+          fuzzyInput: {
+            id: latestFuzzy.id,
+            content: synth.content,
+            type: 'fuzzy_summary',
+            scene: latestFuzzy.scene || synth.topic,
+            session: latestFuzzy.session,
+            priority: latestFuzzy.priority,
+            status: 'active',
+            tier: 'fuzzy',
+            recordKind: 'fuzzy',
+            topic: synth.topic,
+            tags: synth.tags,
+            synthesisMode: 'llm',
+            exactValues: synth.exactValues,
+            sourceMessageIds: latestFuzzy.sourceMessageIds,
+          },
+          expectedFuzzy: { id: latestFuzzy.id, version: latestFuzzy.version },
+          expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
+          cluster: {
+            id: slugify(synth.topic) || latestFuzzy.id,
+            name: synth.topic,
+            keywords: synth.tags,
+          },
           now: nowIso,
         });
+        if (!commit.committed) continue;
       }
+      usedModes.add('llm');
       actions.push({
         action: 'upgrade_llm',
-        fuzzyId: fuzzy.id,
+        fuzzyId: latestFuzzy.id,
         topic: synth.topic,
         tags: synth.tags,
         synthesisMode: 'llm',

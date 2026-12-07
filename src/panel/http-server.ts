@@ -9,16 +9,23 @@ import type { ConflictStatus } from '../knowledge-telemetry.js';
 import type { CandidateRouteState } from '../closeout.js';
 import type { HistoryEntryRole } from '../history/transcript-adapters.js';
 import type { MemoryConfigScope, MemoryHost } from '../memory-config.js';
+import type { ConsolidationMode } from '../memory-consolidate.js';
 import type { AgentMode, AgentSessionStatus, WorktreeSpec } from '../orchestrator/types.js';
 import { normalizeKnowledgeScope, type PanelServerOptions } from './context.js';
 import { createPanelServices, type PanelServices } from './index.js';
-import type { ProposeWikiChangeInput } from './kb-service.js';
+import {
+  normalizeMemoryTierFilter,
+  normalizeRecordKindFilter,
+  type ProposeWikiChangeInput,
+} from './kb-service.js';
 
 export const PANEL_API_VERSION = 1;
 export const PANEL_TOKEN_ENV = 'EVOLVE_PANEL_TOKEN';
 export const PANEL_API_CAPABILITIES = [
   'triage',
   'kb',
+  'kb-tiers',
+  'kb-consolidate',
   'telemetry',
   'sessions',
   'codegraph',
@@ -237,6 +244,11 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       scope: normalizeKnowledgeScope(qStr(url, 'scope')),
       kind: qStr(url, 'kind') as KnowledgeKind | undefined,
       status: qStr(url, 'status') as KnowledgeStatus | 'all' | undefined,
+      tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
+      recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
+      topic: qStr(url, 'topic'),
+      tag: qStr(url, 'tag'),
+      withinFuzzyId: qStr(url, 'withinFuzzyId'),
       limit: qInt(url, 'limit'),
       page: qInt(url, 'page'),
       includeHistory: qBool(url, 'includeHistory'),
@@ -247,6 +259,12 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       from: qStr(url, 'from'),
       scope: normalizeKnowledgeScope(qStr(url, 'scope')),
       kind: qStr(url, 'kind') as KnowledgeKind | undefined,
+      tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
+      recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
+      topic: qStr(url, 'topic'),
+      tag: qStr(url, 'tag'),
+      withinFuzzyId: qStr(url, 'withinFuzzyId'),
+      expandFuzzy: qBool(url, 'expandFuzzy'),
       task: qStr(url, 'task'),
       paths: qList(url, 'path'),
       categories: qList(url, 'category'),
@@ -261,9 +279,11 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
         scope: normalizeKnowledgeScope(qStr(url, 'scope')),
         kind: qStr(url, 'kind') as KnowledgeKind | undefined,
         resolved: qBool(url, 'resolved'),
+        includeMembers: qBool(url, 'includeMembers'),
       },
       ws,
     )],
+    ['/api/v1/kb/topics', (url, ws) => services.kb.listTopics(normalizeKnowledgeScope(qStr(url, 'scope')), ws)],
     ['/api/v1/wiki/changes', (url, ws) => services.kb.listChanges({
       scope: qStr(url, 'scope') === 'global' ? 'global' : 'project',
       entry: qStr(url, 'entry'),
@@ -387,6 +407,14 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       normalizeKnowledgeScope(body.scope),
       ws,
     )],
+    ['/api/v1/kb/consolidate', (body, _url, ws) => services.kb.consolidate({
+      scope: body.scope === 'global' ? 'global' : 'project',
+      mode: asString(body.mode) as ConsolidationMode | undefined,
+      dryRun: body.dryRun === true,
+      minClusterSize: typeof body.minClusterSize === 'number' ? body.minClusterSize : undefined,
+      maxFuzzyParents: typeof body.maxFuzzyParents === 'number' ? body.maxFuzzyParents : undefined,
+      forceFold: body.forceFold === true,
+    }, ws)],
     ['/api/v1/wiki/propose', (body, _url, ws) => services.kb.proposeChange(
       body as unknown as ProposeWikiChangeInput,
       ws,
