@@ -29,9 +29,9 @@ export function selectMemory(root: string, id: string, operation: 'share' | 'uns
   else {
     const store = new MemoryStore(defaultMemoryDbPath(root));
     try {
-      const record = store.get(id);
+      const record = store.get(id, { trackUsage: false });
       if (!record) throw new InputError('Memory not found');
-      const { id: _id, content, ...metadata } = record;
+      const { id: _id, content, cooldownUntil: _cooldownUntil, tierUpdatedAt: _tierUpdatedAt, ...metadata } = record;
       metadata.exactValues = [...new Set([...(metadata.exactValues ?? []), ...exactMemoryValues(content)])].sort();
       selection.changes[id] = { operation, version: record.version, content_sha256: sha256(content), metadata };
     } finally { store.close(); }
@@ -100,11 +100,11 @@ export function exportMemory(root: string, base?: ProjectManifest) {
     try {
       for (const [id, choice] of Object.entries(selection.changes)) {
         if (choice.operation === 'unshare') { memory.delete(id); continue; }
-        const record = store.get(id);
+        const record = store.get(id, { trackUsage: false });
         if (!record || record.version !== choice.version || sha256(record.content) !== choice.content_sha256) {
           throw new InputError('OPENVIKING_MEMORY_APPROVAL_CHANGED');
         }
-        const { id: _id, content, ...metadata } = record;
+        const { id: _id, content, cooldownUntil: _cooldownUntil, tierUpdatedAt: _tierUpdatedAt, ...metadata } = record;
         metadata.exactValues = [...new Set([...(metadata.exactValues ?? []), ...exactMemoryValues(content)])].sort();
         if (stableJson(metadata) !== stableJson(choice.metadata)) throw new InputError('OPENVIKING_MEMORY_APPROVAL_CHANGED');
         const path = `memory/${sha256(id)}.md`;
