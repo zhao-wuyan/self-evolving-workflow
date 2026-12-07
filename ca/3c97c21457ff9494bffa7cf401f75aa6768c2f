@@ -1,0 +1,26 @@
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 35-38,605-614,616
+src/cli/options.ts
+  h_7f727d5a3fe0e5 46,77,199
+src/mcp-app-server.ts
+  h_7f727d5a3fe0e5 296,298
+src/native-closeout.ts
+  h_7f727d5a3fe0e5 10-37
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 13,243-245
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 33,198,204-205,209
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 1,590-670
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ca3c97c21457ff9494bffa7cf401f75aa6768c2f",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
