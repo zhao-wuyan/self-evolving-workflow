@@ -302,6 +302,21 @@ function sameBaseUrl(left: string | undefined, right: string | undefined): boole
   return left.trim().replace(/\/+$/, '') === right.trim().replace(/\/+$/, '');
 }
 
+function booleanSetting(file: JsonFile, key: string): boolean | undefined {
+  const value = file.content[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'boolean') return value;
+  throw new InputError(`Invalid ${key} in ${file.path}: expected boolean`);
+}
+
+function envBoolean(name: string): boolean | undefined {
+  const raw = process.env[name]?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (['1', 'true', 'on', 'yes'].includes(raw)) return true;
+  if (['0', 'false', 'off', 'no'].includes(raw)) return false;
+  throw new InputError(`Invalid ${name}: expected true or false`);
+}
+
 function readFileSettings(file: JsonFile) {
   return {
     baseUrl: setting(file, 'baseUrl'),
@@ -312,6 +327,7 @@ function readFileSettings(file: JsonFile) {
     maxTokens: numericSetting(file, 'maxTokens'),
     topP: numericSetting(file, 'topP'),
     timeoutMs: numericSetting(file, 'timeoutMs'),
+    batchCompare: booleanSetting(file, 'batchCompare'),
     extraBody: extraBodySetting(file),
   };
 }
@@ -326,6 +342,7 @@ export function memoryModelSettings(root: string) {
   const envTemperature = envNumber('AGENT_MEMORY_LLM_TEMPERATURE', 'temperature');
   const envMaxTokens = envNumber('AGENT_MEMORY_LLM_MAX_TOKENS', 'maxTokens');
   const envTopP = envNumber('AGENT_MEMORY_LLM_TOP_P', 'topP');
+  const envBatchCompare = envBoolean('AGENT_MEMORY_COMPARE_BATCH');
 
   const projectFile = settingsFile(root, 'project');
   const globalFile = resolve(root) === resolve(dirname(globalConfigPath()))
@@ -351,6 +368,7 @@ export function memoryModelSettings(root: string) {
   const provider = process.env.EVOLVE_MODEL_PROVIDER ??
     (!effectiveBaseUrl && !resolvedModel && (process.env.PI_SESSION_ID || process.env.EVOLVE_OMP_AGENT_KIND) ? 'omp' : 'http');
   if (provider !== 'omp' && provider !== 'http') throw new InputError('EVOLVE_MODEL_PROVIDER must be omp or http');
+  const resolvedBatchCompare = envBatchCompare ?? proj.batchCompare ?? glob.batchCompare;
 
   return {
     provider,
@@ -362,6 +380,7 @@ export function memoryModelSettings(root: string) {
     maxTokens: envMaxTokens ?? (useProject ? proj.maxTokens : undefined) ?? (useGlobal ? glob.maxTokens : undefined),
     topP: envTopP ?? (useProject ? proj.topP : undefined) ?? (useGlobal ? glob.topP : undefined),
     timeoutMs: envTimeout ?? proj.timeoutMs ?? glob.timeoutMs,
+    ...(resolvedBatchCompare !== undefined ? { batchCompare: resolvedBatchCompare } : {}),
     extraBody,
   };
 }
@@ -413,6 +432,7 @@ export interface ConfigOptions {
   maxTokens?: number;
   topP?: number;
   timeoutMs?: number;
+  batchCompare?: boolean;
   clearModel?: boolean;
   yes?: boolean;
   io?: ConfigIo;
@@ -541,7 +561,10 @@ export async function configureMemory(root: string, options: ConfigOptions) {
   const enabled = selected === undefined ? currentHosts : parseMemoryHosts(selected, true);
   const updates = hooks.map(hook => hook.update(enabled.includes(hook.host)));
   const content: JsonObject = { ...file.content };
-  if (options.clearModel) delete content.extraBody;
+  if (options.clearModel) {
+    delete content.extraBody;
+    delete content.batchCompare;
+  }
   const fieldValues: Array<[ModelFieldKey, string | number | undefined]> = [
     ['baseUrl', baseUrl],
     ['apiKey', apiKey],
@@ -555,6 +578,9 @@ export async function configureMemory(root: string, options: ConfigOptions) {
   for (const [key, value] of fieldValues) {
     if (value !== undefined) content[key] = value;
     else if (cleared.has(key)) delete content[key];
+  }
+  if (options.batchCompare !== undefined) {
+    content.batchCompare = options.batchCompare;
   }
   if (JSON.stringify(content) !== JSON.stringify(file.content)) replaceJson({ ...file, content });
   for (const update of updates) if (update) replaceJson(update);
@@ -571,6 +597,7 @@ export async function configureMemory(root: string, options: ConfigOptions) {
     ...(resolved.maxTokens !== undefined ? { max_tokens: resolved.maxTokens } : {}),
     ...(resolved.topP !== undefined ? { top_p: resolved.topP } : {}),
     ...(resolved.timeoutMs !== undefined ? { timeout_ms: resolved.timeoutMs } : {}),
+    ...(resolved.batchCompare !== undefined ? { batch_compare: resolved.batchCompare } : {}),
     ...(enabled.includes('codex') ? { codex: 'Review and trust the hooks with /hooks or Settings > Hooks in Codex.' } : {}),
   };
 }

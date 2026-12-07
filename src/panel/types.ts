@@ -13,7 +13,16 @@ import type {
   KnowledgeAnalyticsReport,
   LineageRecord,
 } from '../knowledge-telemetry.js';
-import type { MemoryHistoryRecord, MemoryRecord, MemorySource } from '../memory.js';
+import type {
+  MemoryHistoryRecord,
+  MemoryRecord,
+  MemoryRecordKind,
+  MemorySource,
+  MemorySynthesisMode,
+  MemoryTier,
+  MemoryTopicSummary,
+} from '../memory.js';
+import type { ConsolidateMemoriesReport } from '../memory-consolidate.js';
 import type { MemoryHookJob } from '../memory-hook-jobs.js';
 import type { MemoryHost } from '../memory-config.js';
 import type { MemoryReminder, UnharvestedSession } from '../memory-reminders.js';
@@ -46,6 +55,12 @@ export interface PanelOverviewDto {
     constraints: number;
     references: number;
     episodic: number;
+    episodicByTier?: {
+      hot: number;
+      warm: number;
+      fuzzy: number;
+      deep: number;
+    };
     pendingChanges: number;
     openConflicts: number;
     openReminders: number;
@@ -89,11 +104,32 @@ export interface PanelKnowledgeItemDto {
   scene?: string;
   session?: string;
   priority?: number;
+  tier?: MemoryTier;
+  recordKind?: MemoryRecordKind;
+  topic?: string;
+  tags?: string[];
+  synthesisMode?: MemorySynthesisMode;
+  tierUpdatedAt?: string;
+  cooldownUntil?: string;
+  fuzzyMemberCount?: number;
+  fuzzyTotalMemberCount?: number;
+  parentFuzzyIds?: string[];
+  expandedMembers?: PanelKnowledgeItemDto[];
+  fuzzyMembers?: Array<{
+    memberId: string;
+    state: 'folded' | 'promoted' | 'detached';
+    addedAt: string;
+    promotedAt?: string;
+    member?: PanelKnowledgeItemDto;
+  }>;
   version?: number;
   createdAt?: string;
   updatedAt?: string;
   score?: number;
 }
+
+export type PanelMemoryTopicDto = MemoryTopicSummary & { scope: KnowledgeLayerScope };
+export type PanelConsolidateResultDto = ConsolidateMemoriesReport;
 
 export interface PanelKnowledgeDetailDto {
   record: PanelKnowledgeItemDto;
@@ -108,6 +144,9 @@ export interface PanelKnowledgeDetailDto {
     merged_into: LineageRecord[];
     promotes_to: LineageRecord[];
     promoted_from: LineageRecord[];
+    consolidates: LineageRecord[];
+    consolidated_into: LineageRecord[];
+    tier_promotions: LineageRecord[];
     conflicts: ConflictRecord[];
   };
 }
@@ -203,6 +242,7 @@ export interface PanelDoctorDto {
     maxTokens?: number;
     topP?: number;
     timeoutMs?: number;
+    batchCompare?: boolean;
   };
   hooks: Array<{
     host: MemoryHost;

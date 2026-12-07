@@ -9,14 +9,34 @@ import type { ConflictStatus } from '../knowledge-telemetry.js';
 import type { CandidateRouteState } from '../closeout.js';
 import type { HistoryEntryRole } from '../history/transcript-adapters.js';
 import type { MemoryConfigScope, MemoryHost } from '../memory-config.js';
+import type { ConsolidationMode } from '../memory-consolidate.js';
 import type { AgentMode, AgentSessionStatus, WorktreeSpec } from '../orchestrator/types.js';
 import { normalizeKnowledgeScope, type PanelServerOptions } from './context.js';
 import { createPanelServices, type PanelServices } from './index.js';
-import type { ProposeWikiChangeInput } from './kb-service.js';
+import {
+  normalizeMemoryTierFilter,
+  normalizeRecordKindFilter,
+  type ProposeWikiChangeInput,
+} from './kb-service.js';
+
+export const PANEL_API_VERSION = 1;
+export const PANEL_TOKEN_ENV = 'EVOLVE_PANEL_TOKEN';
+export const PANEL_API_CAPABILITIES = [
+  'triage',
+  'kb',
+  'kb-tiers',
+  'kb-consolidate',
+  'telemetry',
+  'sessions',
+  'codegraph',
+  'doctor',
+  'events',
+] as const;
 
 export interface PanelHttpServerOptions extends PanelServerOptions {
   host?: string;
   port?: number;
+  token?: string;
   html?: string;
   htmlPath?: string;
 }
@@ -64,6 +84,15 @@ export function assertLoopbackBindHost(host: string | undefined): string {
     throw new InputError(`Panel server only binds to loopback hosts (received: ${host})`);
   }
   return normalized === '[::1]' ? '::1' : normalized;
+}
+
+const PANEL_TOKEN_RE = /^[A-Za-z0-9._~-]{32,256}$/;
+
+export function validatePanelToken(raw: string): string {
+  if (typeof raw !== 'string' || !PANEL_TOKEN_RE.test(raw)) {
+    throw new InputError('Panel token must be 32-256 URL-safe ASCII characters (A-Za-z0-9._~-)');
+  }
+  return raw;
 }
 
 function tokensEqual(expected: string, candidate: string | undefined): boolean {
@@ -174,7 +203,9 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new InputError(`Invalid port: ${requestedPort}`);
   }
-  const token = randomBytes(24).toString('hex');
+  const token = options.token !== undefined
+    ? validatePanelToken(options.token)
+    : randomBytes(24).toString('hex');
   const services = createPanelServices(root, options);
   const sseClients = new Map<ServerResponse, ReturnType<typeof setInterval>>();
   let activeUrl = `http://${bindHost === '::1' ? '[::1]' : bindHost}:${requestedPort}`;
@@ -200,7 +231,12 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
   type PostHandler = (body: Record<string, unknown>, url: URL, workspace: string | undefined) => Promise<unknown> | unknown;
 
   const getRoutes = new Map<string, GetHandler>([
-    ['/api/v1/health', () => ({ ok: true, version: services.manager.version })],
+    ['/api/v1/health', () => ({
+      ok: true,
+      version: services.manager.version,
+      apiVersion: PANEL_API_VERSION,
+      capabilities: [...PANEL_API_CAPABILITIES],
+    })],
     ['/api/v1/overview', (url, ws) => services.triage.getOverview(normalizeKnowledgeScope(qStr(url, 'scope')), ws)],
     ['/api/v1/workspaces', () => ({ current: services.manager.getRoot(), workspaces: services.manager.listWorkspaces() })],
     ['/api/v1/triage', (_url, ws) => services.triage.getTriage(ws)],
@@ -208,6 +244,11 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       scope: normalizeKnowledgeScope(qStr(url, 'scope')),
       kind: qStr(url, 'kind') as KnowledgeKind | undefined,
       status: qStr(url, 'status') as KnowledgeStatus | 'all' | undefined,
+      tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
+      recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
+      topic: qStr(url, 'topic'),
+      tag: qStr(url, 'tag'),
+      withinFuzzyId: qStr(url, 'withinFuzzyId'),
       limit: qInt(url, 'limit'),
       page: qInt(url, 'page'),
       includeHistory: qBool(url, 'includeHistory'),
@@ -218,6 +259,12 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       from: qStr(url, 'from'),
       scope: normalizeKnowledgeScope(qStr(url, 'scope')),
       kind: qStr(url, 'kind') as KnowledgeKind | undefined,
+      tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
+      recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
+      topic: qStr(url, 'topic'),
+      tag: qStr(url, 'tag'),
+      withinFuzzyId: qStr(url, 'withinFuzzyId'),
+      expandFuzzy: qBool(url, 'expandFuzzy'),
       task: qStr(url, 'task'),
       paths: qList(url, 'path'),
       categories: qList(url, 'category'),
@@ -232,9 +279,11 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
         scope: normalizeKnowledgeScope(qStr(url, 'scope')),
         kind: qStr(url, 'kind') as KnowledgeKind | undefined,
         resolved: qBool(url, 'resolved'),
+        includeMembers: qBool(url, 'includeMembers'),
       },
       ws,
     )],
+    ['/api/v1/kb/topics', (url, ws) => services.kb.listTopics(normalizeKnowledgeScope(qStr(url, 'scope')), ws)],
     ['/api/v1/wiki/changes', (url, ws) => services.kb.listChanges({
       scope: qStr(url, 'scope') === 'global' ? 'global' : 'project',
       entry: qStr(url, 'entry'),
@@ -292,6 +341,11 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       allProjects: qBool(url, 'allProjects'),
       page: qInt(url, 'page'),
       limit: qInt(url, 'limit'),
+    }, ws)],
+    ['/api/v1/code/overview', (url, ws) => services.triage.getCodeOverview({
+      hubLimit: qInt(url, 'hubLimit'),
+      fileLimit: qInt(url, 'fileLimit'),
+      edgeLimit: qInt(url, 'edgeLimit'),
     }, ws)],
     ['/api/v1/code/search', (url, ws) => services.triage.searchCode(
       qStr(url, 'q') ?? '',
@@ -353,6 +407,14 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       normalizeKnowledgeScope(body.scope),
       ws,
     )],
+    ['/api/v1/kb/consolidate', (body, _url, ws) => services.kb.consolidate({
+      scope: body.scope === 'global' ? 'global' : 'project',
+      mode: asString(body.mode) as ConsolidationMode | undefined,
+      dryRun: body.dryRun === true,
+      minClusterSize: typeof body.minClusterSize === 'number' ? body.minClusterSize : undefined,
+      maxFuzzyParents: typeof body.maxFuzzyParents === 'number' ? body.maxFuzzyParents : undefined,
+      forceFold: body.forceFold === true,
+    }, ws)],
     ['/api/v1/wiki/propose', (body, _url, ws) => services.kb.proposeChange(
       body as unknown as ProposeWikiChangeInput,
       ws,

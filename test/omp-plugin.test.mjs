@@ -311,10 +311,12 @@ console.log(JSON.stringify({type:'evolve_worker_result',request_id:request.reque
   writeFileSync(receipt, JSON.stringify({schema_version:'skill-completion/1.0',id:'plugin-memory',execution_id:'plugin-memory',
     status:'succeeded',recorded_at:'2026-11-23T00:00:00Z',messages:[{id:'m1',role:'user',timestamp:'2026-11-23T00:00:00Z',
       content:'Review the plugin closeout before publication.'}]}));
-  const saved = Object.fromEntries(['OMP_EXECUTABLE','EVOLVE_MODEL_PROVIDER','AGENT_MEMORY_LLM_BASE_URL','AGENT_MEMORY_LLM_MODEL']
+  const saved = Object.fromEntries(['OMP_EXECUTABLE','EVOLVE_MODEL_PROVIDER','AGENT_MEMORY_LLM_BASE_URL','AGENT_MEMORY_LLM_MODEL','HOME','USERPROFILE']
     .map(key => [key, process.env[key]]));
   try {
     process.env.OMP_EXECUTABLE = worker;
+    process.env.HOME = f.root;
+    process.env.USERPROFILE = f.root;
     delete process.env.EVOLVE_MODEL_PROVIDER;
     delete process.env.AGENT_MEMORY_LLM_BASE_URL;
     delete process.env.AGENT_MEMORY_LLM_MODEL;
@@ -1285,6 +1287,14 @@ test('OMP workflow allows v0.10.0 read-only telemetry diagnostics and blocks mut
   const lineage = await runBundledWorkflow(f.root, ['kb', 'lineage', 'entries/nonexistent']);
   assert.equal(lineage.exit_code, 0, lineage.stderr);
   assert.equal(JSON.parse(lineage.stdout).id, 'entries/nonexistent');
+
+  const topics = await runBundledWorkflow(f.root, ['kb', 'topics']);
+  assert.equal(topics.exit_code, 0, topics.stderr);
+  assert.ok(Array.isArray(JSON.parse(topics.stdout).topics));
+
+  const consolidate = await runBundledWorkflow(f.root, ['kb', 'consolidate', '--mode', 'extractive', '--dry-run']);
+  assert.equal(consolidate.exit_code, 0, consolidate.stderr);
+  assert.equal(JSON.parse(consolidate.stdout).dry_run, true);
 
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'conflicts', 'resolve', 'c-1']), /read-only inspection only/);
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'export', '--target', 'json']), /knowledge closeout supports/);

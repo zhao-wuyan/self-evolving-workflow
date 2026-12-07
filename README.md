@@ -9,7 +9,7 @@
 [![CLI Release](https://img.shields.io/badge/CLI-GitHub%20Release-2088ff?logo=github)](https://github.com/zhao-wuyan/self-evolving-workflow/releases/tag/cli-latest)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.16.0-339933?logo=node.js&logoColor=white)](package.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Codex%20%C2%B7%20Claude%20%C2%B7%20Antigravity%20%C2%B7%20OMP-111827)](docs/install.md#2-安装工作流-skill)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.10.0-2563eb)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.12.0-2563eb)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [OMP 插件入口](#omp-插件入口) · [快速开始](#快速开始) · [安装与升级](docs/install.md) · [工作流 Skills](#工作流-skills) · [知识检索与代码图谱](#知识检索代码图谱与常用命令) · [更新日志](CHANGELOG.md)

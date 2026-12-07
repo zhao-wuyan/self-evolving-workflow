@@ -47,10 +47,11 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
   if (argv[0] === 'kb') {
     const isHarvest = argv[1] === 'harvest' && ['session', 'receipt', 'conversation', 'skill', 'pending'].includes(argv[2]);
     const isCandidatesShow = argv[1] === 'candidates' && argv[2] === 'show';
-    const isReadOnlyKb = argv[1] === 'sources' || argv[1] === 'lint' || argv[1] === 'closeouts' || argv[1] === 'doctor' || argv[1] === 'analytics' || argv[1] === 'lineage';
+    const isReadOnlyKb = argv[1] === 'sources' || argv[1] === 'lint' || argv[1] === 'closeouts' || argv[1] === 'doctor' || argv[1] === 'analytics' || argv[1] === 'lineage' || argv[1] === 'topics';
     const isConflictsRead = argv[1] === 'conflicts' && argv[2] !== 'resolve';
     const isStoragePreview = argv[1] === 'storage' && !argv.slice(2).some(arg => arg === '--apply' || arg.startsWith('--apply='));
     const isFeedback = argv[1] === 'feedback';
+    const isConsolidate = argv[1] === 'consolidate';
     const isReminders = argv[1] === 'reminders' && (argv[2] === undefined || argv[2] === 'ack' || argv[2].startsWith('-'));
     const isEpisodicWrite = (argv[1] === 'add' || argv[1] === 'update') && hasOnlyEpisodicKind(argv);
     if (argv[1] === 'ui' || argv[1] === 'mcp') {
@@ -63,8 +64,8 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
       }
     } else if (argv[1] === 'storage' && !isStoragePreview) {
       throw new InputError('OMP kb storage supports read-only preview only; --apply requires explicit authorization');
-    } else if (!isHarvest && !isCandidatesShow && !isReadOnlyKb && !isConflictsRead && !isStoragePreview && !isFeedback && !isReminders) {
-      throw new InputError('OMP knowledge closeout supports harvest, candidates show, closeouts, doctor, storage preview, feedback, sources, lint, analytics, conflicts, lineage, reminders, and episodic add/update only; publication requires explicit approval');
+    } else if (!isHarvest && !isCandidatesShow && !isReadOnlyKb && !isConflictsRead && !isStoragePreview && !isFeedback && !isConsolidate && !isReminders) {
+      throw new InputError('OMP knowledge closeout supports harvest, candidates show, closeouts, doctor, storage preview, feedback, sources, lint, analytics, conflicts, lineage, topics, consolidate, reminders, and episodic add/update only; publication requires explicit approval');
     }
   }
   if (argv[0] === 'openviking' && argv[1] !== 'policy') throw new InputError('OMP Agent may only manage OpenViking policy');

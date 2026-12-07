@@ -50,15 +50,24 @@ function readRecentHarvests(wikiRoot: string): PanelTriageDto['harvests'] {
       return [];
     }
     const cols = new Set((db.prepare('PRAGMA table_info(closeouts)').all() as Array<{ name: string }>).map(c => c.name));
-    const extra = cols.has('session_id') && cols.has('receipt_id') ? ', session_id, receipt_id' : '';
-    const rows = db.prepare(`SELECT id, project, candidates, created_at${extra} FROM closeouts ORDER BY created_at DESC LIMIT 50`).all() as Array<{
+    if (!cols.has('id') || !cols.has('candidates')) {
+      return [];
+    }
+    const selectCols = ['id', 'candidates'];
+    if (cols.has('project')) selectCols.push('project');
+    if (cols.has('created_at')) selectCols.push('created_at');
+    if (cols.has('session_id')) selectCols.push('session_id');
+    if (cols.has('receipt_id')) selectCols.push('receipt_id');
+    const orderBy = cols.has('created_at') ? 'created_at DESC, rowid DESC' : 'rowid DESC';
+    const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM closeouts ORDER BY ${orderBy} LIMIT 50`).all() as Array<{
       id: string;
-      project: string;
+      project?: string | null;
       candidates: string;
-      created_at: string;
+      created_at?: string | null;
       session_id?: string | null;
       receipt_id?: string | null;
     }>;
+    const defaultProjectId = nativeCloseoutProject(wikiRoot);
     const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
     const routeStmt = hasRoutes
       ? db.prepare('SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at FROM candidate_routes WHERE closeout_id = ?')
@@ -87,10 +96,10 @@ function readRecentHarvests(wikiRoot: string): PanelTriageDto['harvests'] {
       }
       return {
         closeoutId: row.id,
-        projectId: row.project,
+        projectId: row.project ?? defaultProjectId,
         ...(row.receipt_id ? { receiptId: row.receipt_id } : {}),
         ...(row.session_id ? { sessionId: row.session_id } : {}),
-        createdAt: row.created_at,
+        createdAt: row.created_at ?? '',
         candidates,
       };
     });
@@ -139,7 +148,10 @@ export class PanelTriageService {
         .filter(s => s.status === 'idle' || s.status === 'running')
         .length;
       const hostSessions = (await discoverHostTranscripts(ctx.root).catch(() => [])).length;
-      const lint = lintKnowledge({ root: ctx.root, scope: scopeInput, layers });
+      const scopedLayers = scopeInput === 'local'
+        ? layers
+        : layers.filter(layer => layer.scope === scopeInput);
+      const lint = lintKnowledge({ root: ctx.root, scope: scopeInput, layers: scopedLayers });
 
       return {
         schema_version: 'evolve-panel-overview/1.0',
@@ -153,6 +165,12 @@ export class PanelTriageService {
           constraints: constraintsCount,
           references: referencesCount,
           episodic: episodicCount,
+          episodicByTier: {
+            hot: lint.summary.episodic_hot,
+            warm: lint.summary.episodic_warm,
+            fuzzy: lint.summary.episodic_fuzzy,
+            deep: lint.summary.episodic_deep,
+          },
           pendingChanges,
           openConflicts,
           openReminders,
@@ -289,6 +307,7 @@ export class PanelTriageService {
         ...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
         ...(model.topP !== undefined ? { topP: model.topP } : {}),
         ...(model.timeoutMs !== undefined ? { timeoutMs: model.timeoutMs } : {}),
+        ...(model.batchCompare !== undefined ? { batchCompare: model.batchCompare } : {}),
       },
       hooks: inspectMemoryHooks(root),
       exporters,
@@ -312,6 +331,15 @@ export class PanelTriageService {
       host: requireText(input.host, 'host selection'),
       yes: true,
     });
+  }
+
+  getCodeOverview(
+    options?: { hubLimit?: number; fileLimit?: number; edgeLimit?: number },
+    workspace?: string,
+  ) {
+    const root = this.manager.resolveWorkspace(workspace);
+    const graph = new CodeGraph(root);
+    return graph.getOverview(options);
   }
 
   async searchCode(query: string, limit = 30, paths?: string[], workspace?: string): Promise<PanelCodeSymbolResult[]> {

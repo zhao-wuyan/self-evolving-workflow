@@ -18,7 +18,11 @@ import {
   runKnowledgeExport,
 } from '../knowledge-export.js';
 import type { KnowledgeOutcome } from '../knowledge-reads.js';
+import { memoryModelSettings } from '../memory-config.js';
+import { consolidateMemories, type ConsolidationMode } from '../memory-consolidate.js';
+import type { MemoryRecordKind, MemoryTier } from '../memory.js';
 import { unifiedSearch } from '../search.js';
+import { createModelClient } from '../upstream/llm.js';
 import { readWikiPages, type Wiki } from '../wiki.js';
 import {
   applyWikiChange,
@@ -29,11 +33,34 @@ import type { PanelContextManager } from './context.js';
 import { resolveSafeProjectPath } from './context.js';
 import type {
   PanelConflictResolutionInput,
+  PanelConsolidateResultDto,
   PanelKnowledgeDetailDto,
   PanelKnowledgeItemDto,
+  PanelMemoryTopicDto,
   PanelTelemetryDto,
   PanelWikiChangeDto,
 } from './types.js';
+
+const VALID_TIER_FILTERS = new Set(['hot', 'warm', 'fuzzy', 'deep', 'top', 'all']);
+const VALID_RECORD_KINDS = new Set(['atomic', 'fuzzy', 'all']);
+
+export function normalizeMemoryTierFilter(raw: string | undefined): MemoryTier | 'top' | 'all' | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (!VALID_TIER_FILTERS.has(v)) {
+    throw new InputError(`Invalid tier filter: ${raw} (expected hot, warm, fuzzy, deep, top or all)`);
+  }
+  return v as MemoryTier | 'top' | 'all';
+}
+
+export function normalizeRecordKindFilter(raw: string | undefined): MemoryRecordKind | 'all' | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (!VALID_RECORD_KINDS.has(v)) {
+    throw new InputError(`Invalid recordKind filter: ${raw} (expected atomic, fuzzy or all)`);
+  }
+  return v as MemoryRecordKind | 'all';
+}
 
 export interface SearchKnowledgeInput {
   query: string;
@@ -41,6 +68,12 @@ export interface SearchKnowledgeInput {
   from?: string;
   scope?: KnowledgeScope;
   kind?: KnowledgeKind;
+  tier?: MemoryTier | 'top' | 'all';
+  recordKind?: MemoryRecordKind | 'all';
+  topic?: string;
+  tag?: string;
+  withinFuzzyId?: string;
+  expandFuzzy?: boolean;
   task?: string;
   paths?: string[];
   categories?: string[];
@@ -54,6 +87,11 @@ export interface ListKnowledgeInput {
   scope?: KnowledgeScope;
   kind?: KnowledgeKind;
   status?: KnowledgeStatus | 'all';
+  tier?: MemoryTier | 'top' | 'all';
+  recordKind?: MemoryRecordKind | 'all';
+  topic?: string;
+  tag?: string;
+  withinFuzzyId?: string;
   limit?: number;
   page?: number;
   includeHistory?: boolean;
@@ -116,6 +154,28 @@ export function mapKnowledgeRecord(record: KnowledgeRecord): PanelKnowledgeItemD
     ...(record.scene ? { scene: record.scene } : {}),
     ...(record.session ? { session: record.session } : {}),
     ...(record.priority !== undefined ? { priority: record.priority } : {}),
+    ...(record.tier ? { tier: record.tier } : {}),
+    ...(record.recordKind ? { recordKind: record.recordKind } : {}),
+    ...(record.topic ? { topic: record.topic } : {}),
+    ...(record.tags?.length ? { tags: record.tags } : {}),
+    ...(record.synthesisMode ? { synthesisMode: record.synthesisMode } : {}),
+    ...(record.tierUpdatedAt ? { tierUpdatedAt: record.tierUpdatedAt } : {}),
+    ...(record.cooldownUntil ? { cooldownUntil: record.cooldownUntil } : {}),
+    ...(record.fuzzyMemberCount !== undefined ? { fuzzyMemberCount: record.fuzzyMemberCount } : {}),
+    ...(record.fuzzyTotalMemberCount !== undefined ? { fuzzyTotalMemberCount: record.fuzzyTotalMemberCount } : {}),
+    ...(record.parentFuzzyIds?.length ? { parentFuzzyIds: record.parentFuzzyIds } : {}),
+    ...(record.expandedMembers?.length ? { expandedMembers: record.expandedMembers.map(mapKnowledgeRecord) } : {}),
+    ...(record.fuzzyMembers?.length
+      ? {
+          fuzzyMembers: record.fuzzyMembers.map(item => ({
+            memberId: item.memberId,
+            state: item.state,
+            addedAt: item.addedAt,
+            ...(item.promotedAt ? { promotedAt: item.promotedAt } : {}),
+            ...(item.member ? { member: mapKnowledgeRecord(item.member) } : {}),
+          })),
+        }
+      : {}),
     ...(record.version !== undefined ? { version: record.version } : {}),
     ...(record.createdAt ? { createdAt: record.createdAt } : {}),
     ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}),
@@ -157,6 +217,11 @@ export class PanelKbService {
         scope: input.scope ?? 'local',
         kind: input.kind,
         status: input.status ?? 'active',
+        tier: input.tier,
+        recordKind: input.recordKind,
+        topic: input.topic,
+        tag: input.tag,
+        withinFuzzyId: input.withinFuzzyId,
         limit: input.limit ?? 50,
         page: input.page ?? 1,
         includeHistory: input.includeHistory,
@@ -184,6 +249,12 @@ export class PanelKbService {
           from: input.from ?? (code ? 'all' : 'kb'),
           scope: input.scope ?? 'local',
           kind: input.kind,
+          tier: input.tier,
+          recordKind: input.recordKind,
+          topic: input.topic,
+          tag: input.tag,
+          withinFuzzyId: input.withinFuzzyId,
+          expandFuzzy: input.expandFuzzy,
           task: input.task,
           paths: input.paths,
           categories: input.categories,
@@ -198,7 +269,11 @@ export class PanelKbService {
     }
   }
 
-  getDetail(id: string, options: { scope?: KnowledgeScope; kind?: KnowledgeKind; resolved?: boolean } = {}, workspace?: string): PanelKnowledgeDetailDto {
+  getDetail(
+    id: string,
+    options: { scope?: KnowledgeScope; kind?: KnowledgeKind; resolved?: boolean; includeMembers?: boolean } = {},
+    workspace?: string,
+  ): PanelKnowledgeDetailDto {
     const ctx = this.manager.openKnowledge({ root: workspace, writable: false, scope: options.scope ?? 'local' });
     try {
       const record = ctx.kb.get(id, {
@@ -206,6 +281,7 @@ export class PanelKbService {
         kind: options.kind,
         status: 'all',
         resolved: options.resolved,
+        includeMembers: options.includeMembers ?? true,
         trackUsage: false,
       });
       if (!record) {
@@ -287,7 +363,72 @@ export class PanelKbService {
       const record = ctx.kb.get(id, { scope, status: 'all', trackUsage: false });
       if (!record) throw new NotFoundError(`Knowledge record not found: ${id}`);
       ctx.kb.recordFeedback(record.id, outcome, scope);
-      return { recorded: true, id: record.id, outcome };
+      return {
+        recorded: true,
+        id: record.id,
+        outcome,
+      };
+    } finally {
+      ctx.close();
+    }
+  }
+
+  listTopics(scope: KnowledgeScope = 'local', workspace?: string): {
+    scope: KnowledgeScope;
+    total: number;
+    topics: PanelMemoryTopicDto[];
+  } {
+    const ctx = this.manager.openKnowledge({ root: workspace, writable: false, scope });
+    try {
+      const topics = ctx.kb.listTopics(scope);
+      return { scope, total: topics.length, topics };
+    } finally {
+      ctx.close();
+    }
+  }
+
+  async consolidate(
+    options: {
+      scope?: 'project' | 'global';
+      mode?: ConsolidationMode;
+      dryRun?: boolean;
+      minClusterSize?: number;
+      maxFuzzyParents?: number;
+      forceFold?: boolean;
+    } = {},
+    workspace?: string,
+  ): Promise<PanelConsolidateResultDto> {
+    const scope = options.scope === 'global' ? 'global' : 'project';
+    const mode = options.mode ?? 'auto';
+    if (mode !== 'auto' && mode !== 'extractive' && mode !== 'llm') {
+      throw new InputError(`Invalid consolidate mode: ${String(mode)} (expected auto, extractive or llm)`);
+    }
+    if (options.minClusterSize !== undefined && (!Number.isInteger(options.minClusterSize) || options.minClusterSize < 2 || options.minClusterSize > 50)) {
+      throw new InputError('minClusterSize must be an integer between 2 and 50');
+    }
+    if (options.maxFuzzyParents !== undefined && (!Number.isInteger(options.maxFuzzyParents) || options.maxFuzzyParents < 1 || options.maxFuzzyParents > 10)) {
+      throw new InputError('maxFuzzyParents must be an integer between 1 and 10');
+    }
+    const dryRun = Boolean(options.dryRun);
+    const ctx = this.manager.openKnowledge({ root: workspace, writable: !dryRun, scope });
+    try {
+      const memory = scope === 'global' && ctx.globalMemory ? ctx.globalMemory : ctx.projectMemory;
+      const telemetryRoot = scope === 'global' ? ctx.globalRoot : ctx.root;
+      const settings = memoryModelSettings(ctx.root);
+      const hasModel = Boolean(settings.baseUrl && settings.model);
+      const llm = mode === 'extractive'
+        ? undefined
+        : (mode === 'llm' || hasModel ? createModelClient(ctx.root) : undefined);
+      return await consolidateMemories(memory, {
+        mode,
+        dryRun,
+        minClusterSize: options.minClusterSize,
+        maxFuzzyParents: options.maxFuzzyParents,
+        forceFold: Boolean(options.forceFold),
+        llm,
+        telemetryRoot,
+        scope,
+      });
     } finally {
       ctx.close();
     }
