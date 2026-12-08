@@ -1,0 +1,26 @@
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 605-610
+src/memory-consolidate.ts
+  h_7f727d5a3fe0e5 892,915-917,939,955-974,989-990,999-1000,1003-1004,1007-1020,1022,1048-1051,1063-1072,1093-1094,1123,1149,1183,1210-1211,1215-1221,1243-1246,1257
+src/memory.ts
+  h_7f727d5a3fe0e5 178-189,203,220,422,657-706,709,718-724,727-728,731,735-739,741-744,749-778,826,890-891,913,1334,1336-1342,1360
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 413-441
+src/panel/kb-service.ts
+  h_7f727d5a3fe0e5 242-247
+test/fuzzy-memory.test.mjs
+  h_7f727d5a3fe0e5 523-525,535-776
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 456,464-483
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f739dfa5a568ad0f4c33514d98fe974813be28d2",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
