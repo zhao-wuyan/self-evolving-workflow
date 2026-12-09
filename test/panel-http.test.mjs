@@ -587,3 +587,95 @@ test('GET /api/v1/overview restricts episodicByTier to requested project or glob
   assert.equal(localOverview.status, 200, localOverview.raw);
   assert.deepEqual(localOverview.body.counts.episodicByTier, { hot: 1, warm: 1, fuzzy: 0, deep: 0 });
 });
+
+test('POST /api/v1/hook-jobs/retry re-queues failed hook jobs and starts the background worker to drain them', async t => {
+  const { createServer } = await import('node:http');
+  const { createHash } = await import('node:crypto');
+  const { readMemoryHookJobs, memoryHookJobsPath } = await import('../dist/memory-hook-jobs.js');
+
+  const root = await tempDir(t);
+  const globalRoot = await tempDir(t);
+
+  // Mock OpenAI-compatible endpoint returning an empty JSON array so extraction finishes cleanly
+  const mockLlm = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: '[]' } }],
+      }));
+    });
+  });
+  await new Promise(resolve => mockLlm.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mockLlm.close(() => resolve())));
+  const llmPort = mockLlm.address().port;
+
+  mkdirSync(join(root, '.evolve'), { recursive: true });
+  writeFileSync(join(root, '.evolve', 'config.json'), JSON.stringify({
+    baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+    model: 'test-model',
+    apiKey: 'test-key',
+  }), 'utf8');
+
+  const transcriptPath = join(root, 'session.jsonl');
+  writeFileSync(transcriptPath, JSON.stringify({
+    type: 'event_msg',
+    timestamp: '2026-12-09T00:00:00.000Z',
+    payload: { type: 'user_message', message: 'Remember to start the hook worker after retry.' },
+  }) + '\n', 'utf8');
+
+  const jobId = createHash('sha256').update(JSON.stringify([root, 'codex', 'panel-retry-session'])).digest('hex');
+  const jobsDir = memoryHookJobsPath(root);
+  mkdirSync(jobsDir, { recursive: true });
+  writeFileSync(join(jobsDir, `${jobId}.json`), JSON.stringify({
+    schema_version: 'memory-hook-job/1.0',
+    id: jobId,
+    root,
+    host: 'codex',
+    session: 'panel-retry-session',
+    transcript_path: transcriptPath,
+    event: { session_id: 'panel-retry-session', transcript_path: transcriptPath },
+    fingerprint: '0'.repeat(64),
+    generation: 1,
+    state: 'failed',
+    attempts: 1,
+    created_at: '2026-12-09T00:00:00.000Z',
+    updated_at: '2026-12-09T00:00:00.000Z',
+    last_error: 'Simulated previous failure',
+  }), 'utf8');
+
+  const server = createPanelServer(root, { host: '127.0.0.1', port: 0, globalRoot });
+  t.after(() => server.close());
+  const { url, token } = await server.start();
+
+  const retryRes = await apiJson(url, token, '/api/v1/hook-jobs/retry', {
+    method: 'POST',
+    body: JSON.stringify({ id: jobId }),
+  });
+  assert.equal(retryRes.status, 200);
+  assert.equal(retryRes.body.retried, 1);
+
+  // Worker spawned by retryHookJobs must drain the job out of pending -> done
+  const deadline = Date.now() + 15_000;
+  let settled;
+  while (Date.now() < deadline) {
+    const job = readMemoryHookJobs(root).find(j => j.id === jobId);
+    if (job && (job.state === 'done' || (job.state === 'failed' && job.attempts > 1))) {
+      settled = job;
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(settled, 'Hook job stayed pending instead of being drained by background worker');
+  assert.equal(settled.state, 'done', settled.last_error);
+  assert.equal(settled.attempts, 2);
+  assert.equal(settled.last_error, undefined);
+
+  // Retrying when no failed jobs exist returns 0 cleanly
+  const noopRes = await apiJson(url, token, '/api/v1/hook-jobs/retry', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(noopRes.status, 200);
+  assert.equal(noopRes.body.retried, 0);
+});
