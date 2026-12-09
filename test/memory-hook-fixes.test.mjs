@@ -408,3 +408,103 @@ console.log(JSON.stringify(buildSessionStartNotice(root, 'agy', 'agy-current')))
   assert.ok(!sameConvNotice.includes('agy-current'), sameConvNotice);
   assert.ok(sameConvNotice.includes('codex-current'), sameConvNotice);
 });
+
+test('resolveStableHookPath collapses virtual stores and version-manager aliases only when realpath matches', async () => {
+  const { resolveStableHookPath } = await import('../dist/memory-config.js');
+  const makeDeps = (links, env = {}) => {
+    const map = new Map(Object.entries(links).map(([k, v]) => [k.toLowerCase(), v]));
+    return {
+      env,
+      existsSync: (p) => map.has(p.toLowerCase()),
+      realpathSync: (p) => {
+        const hit = map.get(p.toLowerCase());
+        if (!hit) throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+        return hit;
+      },
+    };
+  };
+
+  // 1. mise (.mise virtual store + version hash -> latest)
+  const miseReal = 'C:\\Users\\dev\\AppData\\Local\\mise\\installs\\npm-evolve\\93bec760\\node_modules\\.mise\\self-evolving-workflow@file+abc\\node_modules\\self-evolving-workflow\\dist\\workflow-cli.js';
+  const miseVerOuter = 'C:\\Users\\dev\\AppData\\Local\\mise\\installs\\npm-evolve\\93bec760\\node_modules\\self-evolving-workflow\\dist\\workflow-cli.js';
+  const miseLatest = 'C:\\Users\\dev\\AppData\\Local\\mise\\installs\\npm-evolve\\latest\\node_modules\\self-evolving-workflow\\dist\\workflow-cli.js';
+  assert.equal(
+    resolveStableHookPath(miseReal, makeDeps({
+      [miseReal]: miseReal,
+      [miseVerOuter]: miseReal,
+      [miseLatest]: miseReal,
+    })),
+    miseLatest,
+  );
+
+  // 2. mise pinned older version: unwrap .mise store, but do NOT jump to latest when latest points elsewhere
+  const miseOldReal = 'C:\\Users\\dev\\AppData\\Local\\mise\\installs\\npm-evolve\\1b4d37ed\\node_modules\\.mise\\self-evolving-workflow@file+old\\node_modules\\self-evolving-workflow\\dist\\workflow-cli.js';
+  const miseOldOuter = 'C:\\Users\\dev\\AppData\\Local\\mise\\installs\\npm-evolve\\1b4d37ed\\node_modules\\self-evolving-workflow\\dist\\workflow-cli.js';
+  assert.equal(
+    resolveStableHookPath(miseOldReal, makeDeps({
+      [miseOldReal]: miseOldReal,
+      [miseOldOuter]: miseOldReal,
+      [miseLatest]: miseReal,
+    })),
+    miseOldOuter,
+  );
+
+  // 3. pnpm global virtual store
+  const pnpmReal = '/home/dev/.local/share/pnpm/global/5/.pnpm/self-evolving-workflow@0.12.0/node_modules/self-evolving-workflow/dist/workflow-cli.js';
+  const pnpmStable = '/home/dev/.local/share/pnpm/global/5/node_modules/self-evolving-workflow/dist/workflow-cli.js';
+  assert.equal(
+    resolveStableHookPath(pnpmReal, makeDeps({ [pnpmReal]: pnpmReal, [pnpmStable]: pnpmReal })),
+    pnpmStable,
+  );
+
+  // 4. Scoop (Windows)
+  const scoopReal = 'C:\\Users\\dev\\scoop\\apps\\nodejs\\24.0.0\\node.exe';
+  const scoopCurrent = 'C:\\Users\\dev\\scoop\\apps\\nodejs\\current\\node.exe';
+  assert.equal(
+    resolveStableHookPath(scoopReal, makeDeps({ [scoopReal]: scoopReal, [scoopCurrent]: scoopReal })),
+    scoopCurrent,
+  );
+
+  // 5. Homebrew (macOS/Linux)
+  const brewReal = '/opt/homebrew/Cellar/node/24.0.0/bin/node';
+  const brewOpt = '/opt/homebrew/opt/node/bin/node';
+  assert.equal(
+    resolveStableHookPath(brewReal, makeDeps({ [brewReal]: brewReal, [brewOpt]: brewReal })),
+    brewOpt,
+  );
+
+  // 6. fnm
+  const fnmReal = '/home/dev/.local/share/fnm/node-versions/v24.0.0/installation/bin/node';
+  const fnmDefault = '/home/dev/.local/share/fnm/aliases/default/bin/node';
+  assert.equal(
+    resolveStableHookPath(fnmReal, makeDeps({ [fnmReal]: fnmReal, [fnmDefault]: fnmReal })),
+    fnmDefault,
+  );
+
+  // 7. nvm (POSIX)
+  const nvmReal = '/home/dev/.nvm/versions/node/v24.0.0/bin/node';
+  const nvmCurrent = '/home/dev/.nvm/current/bin/node';
+  assert.equal(
+    resolveStableHookPath(nvmReal, makeDeps({ [nvmReal]: nvmReal, [nvmCurrent]: nvmReal })),
+    nvmCurrent,
+  );
+
+  // 8. nvm-windows
+  const nvmWinReal = 'C:\\Users\\dev\\AppData\\Local\\nvm\\v24.0.0\\node.exe';
+  const nvmWinSymlink = 'C:\\nvm4w\\nodejs\\node.exe';
+  assert.equal(
+    resolveStableHookPath(
+      nvmWinReal,
+      makeDeps(
+        { [nvmWinReal]: nvmWinReal, [nvmWinSymlink]: nvmWinReal },
+        { NVM_HOME: 'C:\\Users\\dev\\AppData\\Local\\nvm', NVM_SYMLINK: 'C:\\nvm4w\\nodejs' },
+      ),
+    ),
+    nvmWinSymlink,
+  );
+
+  // 9. Plain local checkout or missing target stays unchanged
+  const plain = '/workspace/self-evolving-workflow/dist/workflow-cli.js';
+  assert.equal(resolveStableHookPath(plain, makeDeps({ [plain]: plain })), plain);
+  assert.equal(resolveStableHookPath(plain, makeDeps({})), plain);
+});

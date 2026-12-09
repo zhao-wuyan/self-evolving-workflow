@@ -23,6 +23,7 @@ import {
 import {
   readMemoryHookJobs,
   retryMemoryHookJobs,
+  startMemoryHookWorker,
 } from '../memory-hook-jobs.js';
 import {
   acknowledgeReminders,
@@ -222,6 +223,9 @@ export class PanelTriageService {
   async retryHookJobs(id?: string, workspace?: string) {
     const root = this.manager.resolveWorkspace(workspace);
     const retried = await retryMemoryHookJobs(root, id);
+    if (retried > 0) {
+      await startMemoryHookWorker(root);
+    }
     return { retried };
   }
 
