@@ -7,7 +7,7 @@ import { evolveDir, InputError, NotFoundError, openDb, requireText, transaction 
 import { upsertConflict } from './knowledge-telemetry.js';
 import { memoryModelSettings } from './memory-config.js';
 import { extractMemoryInputs, validateConversationMessages, type ConversationMessage, type ExtractionProgress } from './memory.js';
-import { chatWithFormatRetry, extractJsonArray, type LlmClient } from './upstream/llm.js';
+import { chatWithFormatRetry, extractJsonArrayDetailed, type LlmClient } from './upstream/llm.js';
 import { readWikiPages, type Wiki } from './wiki.js';
 import { findHeuristicConflicts } from './knowledge-conflict.js';
 import { parseFrontmatter, readSources } from './upstream/frontmatter.js';
@@ -153,9 +153,14 @@ async function compareSingleWithMatches(
       label: promptSpec.label,
     },
     raw => {
-      const array = extractJsonArray(raw, ['relations', 'items', 'results', 'data']);
-      if (!array) throw new InputError('Wiki comparison did not return a JSON array');
-      return array;
+      const extracted = extractJsonArrayDetailed(raw, ['relations', 'items', 'results', 'data']);
+      if (!extracted.items) {
+        if (extracted.errorKind === 'syntax') {
+          throw new InputError(`Wiki comparison response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON array`);
+        }
+        throw new InputError('Wiki comparison did not return a JSON array');
+      }
+      return extracted.items;
     },
     'Return ONLY a JSON array of {"id":"supplied entry ID","relation":"conflict|overlap"} or [].',
   );
@@ -264,8 +269,14 @@ async function compareBatchWithFallback(
         label: promptSpec.label,
       },
       raw => {
-        const array = extractJsonArray(raw, ['relations', 'items', 'results', 'data']);
-        if (!array) throw new InputError('Batch wiki comparison did not return a JSON array');
+        const extracted = extractJsonArrayDetailed(raw, ['relations', 'items', 'results', 'data']);
+        if (!extracted.items) {
+          if (extracted.errorKind === 'syntax') {
+            throw new InputError(`Batch wiki comparison response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON array`);
+          }
+          throw new InputError('Batch wiki comparison did not return a JSON array');
+        }
+        const array = extracted.items;
         for (const value of array) {
           if (!value || typeof value !== 'object' || Array.isArray(value)) {
             throw new InputError('Batch wiki comparison item must be a JSON object');

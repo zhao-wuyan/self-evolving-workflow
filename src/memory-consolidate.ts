@@ -20,7 +20,7 @@ import type {
   MemoryStore,
   MemorySynthesisMode,
 } from './memory.js';
-import { chatWithFormatRetry, type LlmClient } from './upstream/llm.js';
+import { chatWithFormatRetry, extractJsonObjectDetailed, type LlmClient } from './upstream/llm.js';
 import { slugify } from './upstream/slug.js';
 import { STOP_WORDS, tokenizeWiki } from './wiki-tokens.js';
 
@@ -565,26 +565,6 @@ interface LlmConsolidatePayload {
   conflict_ids: string[];
 }
 
-function extractJsonObject(raw: string): Record<string, unknown> | undefined {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  const tryParse = (text: string) => {
-    try {
-      const parsed = JSON.parse(text);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? parsed as Record<string, unknown>
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  const direct = tryParse(trimmed);
-  if (direct) return direct;
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start >= 0 && end > start) return tryParse(trimmed.slice(start, end + 1));
-  return undefined;
-}
-
 async function synthesizeWithLlm(
   llm: LlmClient,
   members: readonly MemoryRecord[],
@@ -612,8 +592,14 @@ async function synthesizeWithLlm(
       label: promptSpec.label,
     },
     raw => {
-      const parsed = extractJsonObject(raw);
-      if (!parsed) throw new Error('Fuzzy consolidation response must be a JSON object');
+      const extracted = extractJsonObjectDetailed(raw);
+      if (!extracted.object) {
+        if (extracted.errorKind === 'syntax') {
+          throw new Error(`Fuzzy consolidation response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON object`);
+        }
+        throw new Error('Fuzzy consolidation response must be a JSON object');
+      }
+      const parsed = extracted.object;
       const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
       if (!summary) throw new Error('Fuzzy consolidation response requires non-empty summary');
       const topic = typeof parsed.topic === 'string' && parsed.topic.trim()

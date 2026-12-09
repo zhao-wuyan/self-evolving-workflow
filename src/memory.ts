@@ -9,7 +9,7 @@ import {
 } from './common.js';
 import { exactMemoryValues, extractedMemoryId, groundMemories, type GroundedMemory, type MemorySource } from './memory-evidence.js';
 import { formatEvidencePrompt, formatExtractionPrompt, getExtractMemoriesAgentPrompt } from './upstream/l1-extraction.js';
-import { chatWithFormatRetry, extractJsonArray, type LlmClient } from './upstream/llm.js';
+import { chatWithFormatRetry, extractJsonArrayDetailed, type LlmClient } from './upstream/llm.js';
 import { rrfMerge } from './upstream/search-utils.js';
 import { bm25RankToScore, buildFtsQuery, tokenizeForFts } from './upstream/tokenize.js';
 import type { KnowledgeOutcome, KnowledgeReads } from './knowledge-reads.js';
@@ -1875,8 +1875,14 @@ function object(value: unknown, label: string): Record<string, unknown> {
 }
 
 function parseExtraction(raw: string, session: string, messageIds: Set<string>): MemoryInput[] {
-  const items = extractJsonArray(raw, ['scenes', 'memories', 'items', 'results', 'data']);
-  if (!items) throw new Error('Memory extraction response must contain a JSON array');
+  const extracted = extractJsonArrayDetailed(raw, ['scenes', 'memories', 'items', 'results', 'data']);
+  if (!extracted.items) {
+    if (extracted.errorKind === 'syntax') {
+      throw new Error(`Memory extraction response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON array`);
+    }
+    throw new Error('Memory extraction response must contain a JSON array');
+  }
+  const items = extracted.items;
   // 小模型在 closeout/signal 场景可能省略外层 scene 包装而直接返回扁平记忆数组，这里统一归一。
   const scenes = items.length > 0 && items.every(item => {
     const record = object(item, 'scene');

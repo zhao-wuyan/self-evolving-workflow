@@ -20,7 +20,14 @@ import {
 } from 'self-evolving-workflow';
 import { harvestCompletion } from '../dist/closeout.js';
 import { configureMemory, memoryModelSettings } from '../dist/memory-config.js';
-import { createModelClient, stripThinkingBlocks } from '../dist/upstream/llm.js';
+import {
+  createModelClient,
+  extractJsonArray,
+  extractJsonArrayDetailed,
+  extractJsonObjectDetailed,
+  repairJsonText,
+  stripThinkingBlocks,
+} from '../dist/upstream/llm.js';
 import { Wiki } from '../dist/wiki.js';
 import { applyWikiChange, proposeWikiChange } from '../dist/wiki-change.js';
 
@@ -593,4 +600,207 @@ test('createModelClient fails fast on stalled 503 body and retries once on trans
   const ok = await retryClient.chat({ system: 'sys', prompt: 'hi' });
   assert.equal(ok, '[{"ok":true}]');
   assert.equal(calls, 2, 'transient HTTP 502 should retry once and succeed');
+});
+
+test('extractJsonArray repairs unescaped inner double quotes, bare newlines, trailing commas, and Windows backslashes', () => {
+  const realModelOutput = `[
+  {
+    "scene_name": "团队在围绕 evolve-orca 会话进度面板多 Plan 共享 Bug 排查与修复",
+    "message_ids": ["agy:e24e:87", "agy:e24e:89"],
+    "memories": [
+      {
+        "content": "evolve-orca 插件存在"单 Plan 全局共享"Bug：路径 C:\\Users\\dev\\sessions.js 中将"A", "B"或 "model": "qwen4" 与 {"ok": "yes"} 一并处理。
+保留原有波次信息。",
+        "type": "work_fact",
+        "priority": 88,
+        "source_message_ids": ["agy:e24e:89"],
+      },
+    ],
+  },
+]`;
+
+  const detailed = extractJsonArrayDetailed(realModelOutput, ['scenes', 'memories']);
+  assert.equal(detailed.repaired, true);
+  assert.equal(detailed.errorKind, undefined);
+  assert.equal(detailed.items?.length, 1);
+  const scene = detailed.items[0];
+  assert.equal(scene.memories.length, 1);
+  assert.match(scene.memories[0].content, /存在"单 Plan 全局共享"Bug/);
+  assert.match(scene.memories[0].content, /C:\\Users\\dev\\sessions\.js/);
+  assert.match(scene.memories[0].content, /"A", "B"/);
+  assert.match(scene.memories[0].content, /"model": "qwen4"/);
+  assert.match(scene.memories[0].content, /\{"ok": "yes"\}/);
+  assert.match(scene.memories[0].content, /\n保留原有波次信息。/);
+
+  // Prose prefix with non-JSON brackets plus damaged JSON array
+  const withProse = `Step [1] summary:\n[{"scene_name":"s","memories":[{"content":"处理"引号"问题","type":"work_fact","source_message_ids":["m1"]}]}]\nDone [ok].`;
+  const repaired = extractJsonArray(withProse, ['scenes', 'memories']);
+  assert.equal(repaired?.length, 1);
+  assert.equal(repaired[0].memories[0].content, '处理"引号"问题');
+
+  // Already-escaped quotes and backslashes must remain intact
+  const validJson = '[{"content":"He said \\"hi\\" in C:\\\\tmp\\\\"}]';
+  assert.deepEqual(JSON.parse(repairJsonText(validJson)), JSON.parse(validJson));
+});
+
+test('extractJsonArrayDetailed and extractJsonObjectDetailed distinguish JSON syntax errors from non-array/non-object output', () => {
+  const emptyRes = extractJsonArrayDetailed('<think>only thought</think>');
+  assert.equal(emptyRes.errorKind, 'empty');
+
+  const plainRes = extractJsonArrayDetailed('I cannot output JSON right now.');
+  assert.equal(plainRes.errorKind, 'not_array');
+  assert.equal(plainRes.syntaxError, undefined);
+
+  const wrongShapeRes = extractJsonArrayDetailed('{"status":"ok"}', ['scenes', 'memories']);
+  assert.equal(wrongShapeRes.errorKind, 'not_array');
+
+  const brokenArrayRes = extractJsonArrayDetailed('[{"scene_name":"s","memories":[{"content": unquoted_token}]}]');
+  assert.equal(brokenArrayRes.errorKind, 'syntax');
+  assert.ok(brokenArrayRes.syntaxError);
+
+  const repairedObj = extractJsonObjectDetailed('{"topic":"quotes","summary":"解决"双引号"解析失败","tags":["json"],"conflict_ids":[]}');
+  assert.equal(repairedObj.repaired, true);
+  assert.equal(repairedObj.object?.summary, '解决"双引号"解析失败');
+
+  const brokenObj = extractJsonObjectDetailed('{"topic":"broken","summary": ???}');
+  assert.equal(brokenObj.errorKind, 'syntax');
+  assert.ok(brokenObj.syntaxError);
+});
+
+test('memory extraction repairs unescaped quotes without retry and includes explicit quote-escape hint on unrecoverable JSON syntax error', async () => {
+  const store = new MemoryStore(':memory:');
+  try {
+    const messages = [
+      { id: 'agy:s2:1', role: 'user', timestamp: '2026-12-09T00:00:00Z', content: 'Fix quote bug.' },
+    ];
+
+    // Case 1: unescaped inner quotes should succeed in 1 LLM call via local repair
+    let repairCalls = 0;
+    const repairedRecords = await store.extract(messages, {
+      session: 's2-repair',
+      llm: {
+        async chat() {
+          repairCalls++;
+          return '[{"scene_name":"修复"引号"解析","message_ids":["agy:s2:1"],"memories":[{"content":"模型输出"未转义引号"会被容错修复","type":"verified_fix","source_message_ids":["agy:s2:1"]}]}]';
+        },
+      },
+    });
+    assert.equal(repairCalls, 1);
+    assert.equal(repairedRecords.length, 1);
+    assert.equal(repairedRecords[0].content, '模型输出"未转义引号"会被容错修复');
+
+    // Case 2: unrecoverable JSON syntax error should trigger retry with explicit quote-escaping guidance
+    const retryPrompts = [];
+    let syntaxCalls = 0;
+    const retriedRecords = await store.extract(messages, {
+      session: 's2-syntax-retry',
+      llm: {
+        async chat({ prompt }) {
+          retryPrompts.push(prompt);
+          syntaxCalls++;
+          if (syntaxCalls === 1) {
+            return '[{"scene_name":"s","memories":[{"content": broken_literal}]}]';
+          }
+          return '[{"scene_name":"s","memories":[{"content":"Recovered after syntax hint","type":"verified_fix","source_message_ids":["agy:s2:1"]}]}]';
+        },
+      },
+    });
+    assert.equal(syntaxCalls, 2);
+    assert.match(retryPrompts[1], /JSON syntax error \(escape inner double quotes as \\" or use Chinese quotes\)/);
+    assert.equal(retriedRecords.length, 1);
+    assert.equal(retriedRecords[0].content, 'Recovered after syntax hint');
+
+    // Case 3: non-JSON prose should NOT attach the JSON syntax quote hint
+    const nonJsonPrompts = [];
+    let proseCalls = 0;
+    await store.extract(messages, {
+      session: 's2-prose-retry',
+      llm: {
+        async chat({ prompt }) {
+          nonJsonPrompts.push(prompt);
+          proseCalls++;
+          if (proseCalls === 1) return 'No memories found.';
+          return '[]';
+        },
+      },
+    });
+    assert.equal(proseCalls, 2);
+    assert.match(nonJsonPrompts[1], /\[Format correction\]/);
+    assert.doesNotMatch(nonJsonPrompts[1], /escape inner double quotes/);
+  } finally {
+    store.close();
+  }
+});
+
+test('JSON repair handles CodeRabbit edge cases: bounded same-line prose, duplicate keys, lone comma, sanitized diagnostics, work budget, span classification, and root-vs-nested objects', () => {
+  // 1. Same-line trailing prose around a balanced object with unescaped quotes
+  const sameLineObj = extractJsonObjectDetailed('Result: {"summary":"Use "WAL" for reads"} Done.');
+  assert.equal(sameLineObj.repaired, true);
+  assert.equal(sameLineObj.object?.summary, 'Use "WAL" for reads');
+
+  // 2. Duplicate key protection during quote repair
+  const embeddedDupKey = extractJsonObjectDetailed('{"summary": "Use "WAL", "summary": "only for readers" on startup"}');
+  assert.equal(embeddedDupKey.repaired, true);
+  assert.equal(embeddedDupKey.object?.summary, 'Use "WAL", "summary": "only for readers" on startup');
+
+  const realDupKeyAfterRepair = extractJsonObjectDetailed('{"a": 1, "summary": "Use "WAL"", "a": 2}');
+  assert.equal(realDupKeyAfterRepair.object, undefined);
+  assert.equal(realDupKeyAfterRepair.errorKind, 'syntax');
+
+  // 3. Lone comma must NOT be repaired into an empty array/object, while real trailing comma still works
+  assert.equal(extractJsonArrayDetailed('[,]').errorKind, 'syntax');
+  assert.equal(extractJsonArrayDetailed('[1,,]').errorKind, 'syntax');
+  assert.equal(extractJsonObjectDetailed('{,}').errorKind, 'syntax');
+  assert.deepEqual(extractJsonArrayDetailed('[]').items, []);
+  const trailingCommaRes = extractJsonArrayDetailed('[{},]');
+  assert.equal(trailingCommaRes.repaired, true);
+  assert.deepEqual(trailingCommaRes.items, [{}]);
+
+  // 4. Syntax diagnostics must NOT leak raw model text (Node 24 JSON.parse snippets)
+  const secretToken = 'SENSITIVE_MODEL_SNIPPET_98765';
+  const sanitized = extractJsonArrayDetailed(`[{"content": ${secretToken}}]`);
+  assert.equal(sanitized.errorKind, 'syntax');
+  assert.ok(sanitized.syntaxError);
+  assert.doesNotMatch(sanitized.syntaxError, new RegExp(secretToken));
+
+  // 5. Overlapping incomplete prefixes stay bounded in time and work
+  const overlapping = '{"summary":'.repeat(2000);
+  const startedAt = Date.now();
+  const boundedObj = extractJsonObjectDetailed(overlapping);
+  const boundedArr = extractJsonArrayDetailed(overlapping);
+  assert.ok(Date.now() - startedAt < 500, 'repair scan should stay bounded under pathological input');
+  assert.equal(boundedObj.errorKind, 'syntax');
+  assert.equal(boundedArr.errorKind, 'syntax');
+
+  // 6. Valid non-array JSON followed by prose classifies as not_array (not syntax)
+  const wrappedNonArray = extractJsonArrayDetailed('Result: {"status":"ok"}\nDone.', ['scenes', 'memories']);
+  assert.equal(wrappedNonArray.errorKind, 'not_array');
+  assert.equal(wrappedNonArray.syntaxError, undefined);
+  const bareWithProseNonArray = extractJsonArrayDetailed('{"status":"ok"}\nDone.', ['scenes', 'memories']);
+  assert.equal(bareWithProseNonArray.errorKind, 'not_array');
+  assert.equal(bareWithProseNonArray.syntaxError, undefined);
+
+  // 7. Never substitute a nested object for a damaged root synthesis object
+  const repairableRoot = extractJsonObjectDetailed(
+    '{"summary":"Use "WAL" for reads","example":{"summary":"Example only"},"conflict_ids":["m1","m2"]}',
+  );
+  assert.equal(repairableRoot.repaired, true);
+  assert.equal(repairableRoot.object?.summary, 'Use "WAL" for reads');
+  assert.deepEqual(repairableRoot.object?.conflict_ids, ['m1', 'm2']);
+
+  const brokenRootWithNested = extractJsonObjectDetailed(
+    '{"summary": unrepairable_token, "example":{"summary":"Example only"},"conflict_ids":["m1","m2"]}',
+  );
+  assert.equal(brokenRootWithNested.object, undefined);
+  assert.equal(brokenRootWithNested.errorKind, 'syntax');
+
+  const brokenProseRootWithNested = extractJsonObjectDetailed(
+    'Result: {"summary": unrepairable_token, "example":{"summary":"Example only"}} Done.',
+  );
+  assert.equal(brokenProseRootWithNested.object, undefined);
+  assert.equal(brokenProseRootWithNested.errorKind, 'syntax');
+
+  const standaloneWithProse = extractJsonObjectDetailed('Result: {"summary":"Standalone object"} Done.');
+  assert.equal(standaloneWithProse.repaired, false);
+  assert.equal(standaloneWithProse.object?.summary, 'Standalone object');
 });
