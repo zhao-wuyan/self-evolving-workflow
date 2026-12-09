@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, rmSync, linkSync } from 'node:fs';
+import { existsSync, mkdirSync, linkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { evolveDir, InputError, LEGACY_AGENT_MEMORY_DIR, openDb, transaction } from './common.js';
+import { evolveDir, InputError, LEGACY_AGENT_MEMORY_DIR, openDb, removeTempPath, transaction } from './common.js';
 
 const names = ['workflow.db', 'memory.db', 'closeout.db', 'orchestrator.db'] as const;
 type DatabaseName = typeof names[number];
@@ -62,6 +62,7 @@ function workflowMerge(target: string, legacy: string, apply: boolean) {
 function snapshot(legacy: string, target: string) {
   const tmp = target + '.' + randomUUID() + '.tmp';
   const db = openDb(legacy, true);
+  let failed = false;
   try {
     checkDb(db);
     db.prepare('VACUUM INTO ?').run(tmp);
@@ -69,9 +70,12 @@ function snapshot(legacy: string, target: string) {
     try { checkDb(copy); } finally { copy.close(); }
     // Atomic creation without clobbering a concurrently created canonical DB.
     linkSync(tmp, target);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     db.close();
-    rmSync(tmp, { force: true });
+    removeTempPath(tmp, { ignoreErrors: failed });
   }
 }
 

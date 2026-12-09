@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { stringify } from 'yaml';
 import {
   evolveDir, InputError, LEGACY_AGENT_MEMORY_DIR, NotFoundError, RM_RETRY_OPTIONS, openDb,
-  renameWithRetry, requireText, resolveEvolveStorage, stripBom, transaction,
+  removeTempPath, renameWithRetry, requireText, resolveEvolveStorage, stripBom, transaction,
 } from './common.js';
 import { recordLineageEdge, resolveConflictsForTargets, upsertConflict } from './knowledge-telemetry.js';
 import { parseFrontmatter } from './upstream/frontmatter.js';
@@ -301,12 +301,16 @@ function assertUniqueContent(wiki: WikiIndexTarget, entry: string, after: string
 function writeChange(path: string, change: Change): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  let failed = false;
   try {
     writeFileSync(temporary, change.after, { encoding: 'utf8', flag: 'wx' });
     if (change.before === null) linkSync(temporary, path);
     else renameWithRetry(temporary, path);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    rmSync(temporary, { force: true, ...RM_RETRY_OPTIONS });
+    removeTempPath(temporary, { ignoreErrors: failed });
   }
 }
 

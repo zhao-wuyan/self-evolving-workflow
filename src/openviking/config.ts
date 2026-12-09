@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { InputError, requireText } from '../common.js';
+import { InputError, removeTempPath, renameWithRetry, requireText } from '../common.js';
 import { isRepositoryId } from '../wiki-entry.js';
 import { isProjectSkillEntry, workflowPath, workflowRecord } from '../workflow-skills.js';
 import type { EvolutionPolicy, OpenVikingProject } from './types.js';
@@ -85,12 +85,18 @@ export function validateEvolutionPolicy(root: string, input: unknown): Evolution
 export function replaceJson(path: string, previous: Buffer | undefined, content: unknown) {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  let failed = false;
   try {
     writeFileSync(temporary, JSON.stringify(content, null, 2) + '\n', { flag: 'wx' });
     const current = existsSync(path) ? readFileSync(path) : undefined;
     if (Boolean(current) !== Boolean(previous) || (current && previous && !current.equals(previous))) {
       throw new InputError('OPENVIKING_LOCAL_CHANGED');
     }
-    renameSync(temporary, path);
-  } finally { rmSync(temporary, { force: true }); }
+    renameWithRetry(temporary, path);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    removeTempPath(temporary, { ignoreErrors: failed });
+  }
 }

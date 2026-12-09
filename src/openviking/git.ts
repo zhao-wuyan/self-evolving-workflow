@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { InputError } from '../common.js';
+import { InputError, removeTempPath } from '../common.js';
 import { isProjectSkillPath, projectSkillRoots, workflowHead, workflowPath } from '../workflow-skills.js';
 import { assetPath, sha256 } from './assets.js';
 import type { AssetFile } from './types.js';
@@ -82,6 +82,7 @@ export function assertManagedClean(root: string, paths: string[] = projectSkillR
 export function createAssetCommit(root: string, base: string, files: AssetFile[], bytes: ReadonlyMap<string, Buffer>, removed: string[], message: string) {
   const temporary = mkdtempSync(join(tmpdir(), 'evolve-assets-index-'));
   const env = { ...process.env, GIT_INDEX_FILE: join(temporary, 'index') };
+  let failed = false;
   try {
     gitBytes(root, ['read-tree', base], undefined, env);
     const indexInfo: string[] = [];
@@ -112,7 +113,12 @@ export function createAssetCommit(root: string, base: string, files: AssetFile[]
     const tree = gitText(root, ['write-tree'], undefined, env);
     if (tree === gitText(root, ['rev-parse', base + '^{tree}'])) return base;
     return gitText(root, ['commit-tree', tree, '-p', base, '-m', message]);
-  } finally { rmSync(temporary, { recursive: true, force: true }); }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    removeTempPath(temporary, { recursive: true, ignoreErrors: failed });
+  }
 }
 export function applyAssetCommit(root: string, base: string, candidate: string, options?: { verifiedClean?: boolean }) {
   if (!options?.verifiedClean) assertManagedClean(root);

@@ -6,7 +6,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync, RM_RETRY_OPTIONS } from '../dist/common.js';
+import { DatabaseSync, RM_RETRY_OPTIONS, removeTempPath } from '../dist/common.js';
 import { test } from 'node:test';
 import { cli, fixture } from './evolve-workflow-support.mjs';
 import { evolveSessionReceipt, readEvolveSessions, workflowDbPath } from '../dist/workflow-runtime.js';
@@ -899,6 +899,28 @@ test('renameWithRetry retries transient Windows lock errors and fails fast other
     }), /permission denied/);
     assert.equal(posixAttempts, 1);
     assert.deepEqual(posixSlept, []);
+
+    const rmCalls = [];
+    removeTempPath('temp-dir', {
+      recursive: true,
+      rm(path, options) {
+        rmCalls.push({ path, options });
+      },
+    });
+    assert.deepEqual(rmCalls, [{ path: 'temp-dir', options: { recursive: true, force: true, ...RM_RETRY_OPTIONS } }]);
+
+    assert.throws(() => removeTempPath('temp-file', {
+      rm() {
+        throw Object.assign(new Error('cleanup busy'), { code: 'EBUSY' });
+      },
+    }), /cleanup busy/);
+
+    assert.doesNotThrow(() => removeTempPath('temp-file', {
+      ignoreErrors: true,
+      rm() {
+        throw Object.assign(new Error('cleanup busy'), { code: 'EBUSY' });
+      },
+    }));
   } finally {
     f.cleanup();
   }
