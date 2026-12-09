@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { InputError } from '../common.js';
+import { InputError, removeTempPath } from '../common.js';
 import { WorkflowStore, workflowId } from '../workflow-runtime.js';
 import type { OmpWorkerRequest } from './worker.js';
 
@@ -76,6 +76,7 @@ async function runOmp(cwd: string, request: OmpWorkerRequest, timeoutMs: number)
   const timer = setTimeout(() => cancel(new InputError(`OMP delegate timed out after ${timeoutMs} ms`)), timeoutMs);
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
+  let failed = false;
   try {
     let result: { output?: string; error?: string } | undefined;
     let protocolError: Error | undefined;
@@ -107,11 +108,14 @@ async function runOmp(cwd: string, request: OmpWorkerRequest, timeoutMs: number)
     if (result.error) throw new InputError(result.error);
     if (typeof result.output !== 'string') throw new InputError('OMP worker returned an invalid result');
     return { executor: 'omp', output: result.output };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     clearTimeout(timer);
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
-    rmSync(stage, { recursive: true, force: true });
+    removeTempPath(stage, { recursive: true, ignoreErrors: failed });
   }
 }
 

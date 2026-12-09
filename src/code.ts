@@ -1085,7 +1085,7 @@ export class CodeGraph {
         const writeHolder = readActiveLockHolder(lockPath);
         if (!writeHolder) {
           try {
-            rmSync(lockPath, { force: true });
+            rmSync(lockPath, { force: true, ...RM_RETRY_OPTIONS });
           } catch { /* ignore */ }
           continue;
         }

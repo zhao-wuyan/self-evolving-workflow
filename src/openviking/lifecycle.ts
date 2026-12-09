@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { InputError } from '../common.js';
+import { InputError, RM_RETRY_OPTIONS, removeTempPath } from '../common.js';
 import { createModelClient } from '../model-client.js';
 import { reviewSession, type ReviewedRun, type SkillSignal } from '../retrospective.js';
 import { readSkillReplayReceipt, verifySkillCommit } from '../skill-replay.js';
@@ -37,14 +37,14 @@ async function locked<T>(folder: string, action: () => Promise<T>): Promise<T> {
       active = false;
     }
     if (active) throw new InputError('OPENVIKING_JOB_BUSY');
-    rmSync(path);
+    rmSync(path, RM_RETRY_OPTIONS);
   }
   const owner = randomUUID();
   writeFileSync(path, JSON.stringify({ pid: process.pid, owner }), { flag: 'wx' });
   try { return await action(); }
   finally {
     if (JSON.parse(readFileSync(path, 'utf8')).owner !== owner) throw new InputError('OPENVIKING_JOB_LOCK_CHANGED');
-    rmSync(path);
+    rmSync(path, RM_RETRY_OPTIONS);
   }
 }
 
@@ -259,7 +259,7 @@ export async function initializeProject(root: string, policyPath?: string, proje
       }
       applyMaterializedAssetCommit(root, base, commit, 'chore: 建立 OpenViking 项目资产基线');
     } catch (error) {
-      for (const abs of writtenGenerated) rmSync(abs, { force: true });
+      for (const abs of writtenGenerated) removeTempPath(abs, { ignoreErrors: true });
       throw error;
     }
     const baseSkills = skillAssets(root, base);

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  EVOLVE_DIR, InputError, LEGACY_AGENT_MEMORY_DIR, RM_RETRY_OPTIONS,
-  renameWithRetry, resolveEvolveStorage, stripBom,
+  EVOLVE_DIR, InputError, LEGACY_AGENT_MEMORY_DIR,
+  removeTempPath, renameWithRetry, resolveEvolveStorage, stripBom,
 } from './common.js';
 
 const hosts = {
@@ -48,6 +48,7 @@ function replaceJson({ path, previous, content }: JsonFile) {
   const hasSecret = typeof content.apiKey === 'string' && content.apiKey.trim().length > 0;
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  let failed = false;
   try {
     writeFileSync(temporary, result, { encoding: 'utf8', flag: 'wx', ...(hasSecret ? { mode: 0o600 } : {}) });
     if ((existsSync(path) ? readFileSync(path, 'utf8') : undefined) !== previous) {
@@ -57,8 +58,11 @@ function replaceJson({ path, previous, content }: JsonFile) {
     if (hasSecret && process.platform !== 'win32') {
       chmodSync(path, 0o600);
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    rmSync(temporary, { force: true, ...RM_RETRY_OPTIONS });
+    removeTempPath(temporary, { ignoreErrors: failed });
   }
 }
 

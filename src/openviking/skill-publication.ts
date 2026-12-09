@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { InputError } from '../common.js';
+import { InputError, RM_RETRY_OPTIONS } from '../common.js';
 import { WorkflowStore, workflowDbPath } from '../workflow-runtime.js';
 import {
   isProjectSkillPath, projectSkillRootOf, workflowHead, workflowRecord,
@@ -187,9 +187,9 @@ function rebindStuckPreparingSessions(root: string, projectId: string, baseRelea
       if (!existsSync(preparePath)) continue;
       try {
         const job = JSON.parse(readFileSync(preparePath, 'utf8')) as { skill_commit?: string };
-        if (!job.skill_commit) rmSync(preparePath, { force: true });
+        if (!job.skill_commit) rmSync(preparePath, { force: true, ...RM_RETRY_OPTIONS });
       } catch {
-        rmSync(preparePath, { force: true });
+        rmSync(preparePath, { force: true, ...RM_RETRY_OPTIONS });
       }
     }
     return rebound;

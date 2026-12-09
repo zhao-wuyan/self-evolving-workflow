@@ -1,6 +1,6 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { InputError } from '../common.js';
+import { InputError, RM_RETRY_OPTIONS, renameWithRetry } from '../common.js';
 import { MemoryStore, type MemoryRecord, type MemorySearchOptions } from '../memory.js';
 import { Wiki, readWikiPages } from '../wiki.js';
 import { downloadAsset, manifestBytes, sha256, stableJson } from './assets.js';
@@ -31,7 +31,7 @@ export async function freezeKnowledge(destination: string, cache: string, client
     return { path: destination, hash };
   }
   const temporary = destination + '.preparing';
-  if (existsSync(temporary)) rmSync(temporary, { recursive: true, force: true });
+  if (existsSync(temporary)) rmSync(temporary, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
   mkdirSync(temporary, { recursive: true });
   cpSync(join(cache, 'wiki', 'wiki'), join(temporary, 'wiki'), { recursive: true });
   new Wiki(temporary).build();
@@ -50,7 +50,7 @@ export async function freezeKnowledge(destination: string, cache: string, client
   writeFileSync(join(temporary, 'snapshot.json'), stableJson({ ids: records.map(record => record.id), source_records: records, repository_id: project.project_id }));
   const hash = frozenKnowledgeHash(temporary);
   writeFileSync(join(temporary, 'sha256'), hash);
-  mkdirSync(dirname(destination), { recursive: true }); renameSync(temporary, destination);
+  mkdirSync(dirname(destination), { recursive: true }); renameWithRetry(temporary, destination);
   return { path: destination, hash };
 }
 

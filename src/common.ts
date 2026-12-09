@@ -66,12 +66,41 @@ export function assertObject(value: unknown, label: string): Record<string, unkn
   return value as Record<string, unknown>;
 }
 
+export interface RemoveTempPathOptions {
+  recursive?: boolean;
+  ignoreErrors?: boolean;
+  rm?: typeof rmSync;
+}
+
+/**
+ * 带瞬态锁重试地删除临时文件或目录；若当前已在异常处理路径中（ignoreErrors = true），
+ * 清理失败时静默忽略，避免二次 EBUSY 覆盖原始错误。
+ */
+export function removeTempPath(path: string, options: RemoveTempPathOptions = {}): void {
+  const remove = options.rm ?? rmSync;
+  const rmOptions = {
+    ...(options.recursive ? { recursive: true } : {}),
+    force: true,
+    ...RM_RETRY_OPTIONS,
+  };
+  if (options.ignoreErrors) {
+    try {
+      remove(path, rmOptions);
+    } catch {
+      // 原错误已存在，忽略临时路径清理异常以免覆盖根因。
+    }
+    return;
+  }
+  remove(path, rmOptions);
+}
+
 /**
  * 以临时独占写入 + win32 重试重命名原子落盘文本/二进制内容，避免半截文件或瞬态锁冲突。
  */
 export function writeTextAtomic(path: string, content: Buffer | string, options?: { mode?: number }): void {
   mkdirSync(dirname(path), { recursive: true, ...(options?.mode !== undefined && process.platform !== 'win32' ? { mode: 0o700 } : {}) });
   const temp = join(dirname(path), `.evolve-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
+  let failed = false;
   try {
     writeFileSync(temp, content, {
       ...(typeof content === 'string' ? { encoding: 'utf8' as const } : {}),
@@ -79,8 +108,11 @@ export function writeTextAtomic(path: string, content: Buffer | string, options?
       ...(options?.mode !== undefined ? { mode: options.mode } : {}),
     });
     renameWithRetry(temp, path);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    rmSync(temp, { force: true, ...RM_RETRY_OPTIONS });
+    removeTempPath(temp, { ignoreErrors: failed });
   }
 }
 

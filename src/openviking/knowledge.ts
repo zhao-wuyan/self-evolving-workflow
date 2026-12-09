@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, type rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { InputError } from '../common.js';
+import { InputError, removeTempPath, renameWithRetry, type RenameRetryOptions } from '../common.js';
 import { MemoryStore, defaultMemoryDbPath } from '../memory.js';
 import { exactMemoryValues } from '../memory-evidence.js';
 import { applyWikiChange, listWikiChanges, proposeWikiSnapshot } from '../wiki-change.js';
@@ -130,7 +130,20 @@ export function acknowledgeKnowledge(root: string, wiki: WikiPublication['change
   replaceJson(path, shareRaw, selection);
 }
 
-export async function cacheRelease(root: string, client: OpenVikingClient, project: OpenVikingProject, release: string, manifest: ProjectManifest, scope: 'all' | 'wiki' = 'all') {
+export interface CacheReleaseOptions {
+  renameOptions?: RenameRetryOptions;
+  rm?: typeof rmSync;
+}
+
+export async function cacheRelease(
+  root: string,
+  client: OpenVikingClient,
+  project: OpenVikingProject,
+  release: string,
+  manifest: ProjectManifest,
+  scope: 'all' | 'wiki' = 'all',
+  options: CacheReleaseOptions = {},
+) {
   validateManifest(manifest, project);
   if (sha256(manifestBytes(manifest)) !== release) throw new InputError('OPENVIKING_MANIFEST_HASH_MISMATCH');
   const folder = join(root, '.agent-memory', 'openviking', scope === 'all' ? 'releases' : 'wiki-releases');
@@ -149,6 +162,7 @@ export async function cacheRelease(root: string, client: OpenVikingClient, proje
   if (existsSync(target)) { verify(); return target; }
   mkdirSync(folder, { recursive: true });
   const temporary = mkdtempSync(join(folder, '.release-'));
+  let failed = false;
   try {
     const filesToCache = manifest.files.filter(file => scope === 'all' ? !file.path.startsWith('memory/') : file.path.startsWith('wiki/'));
     const downloaded = new Array<Buffer>(filesToCache.length);
@@ -171,8 +185,13 @@ export async function cacheRelease(root: string, client: OpenVikingClient, proje
     }
     wiki.build();
     writeFileSync(join(temporary, 'manifest.json'), manifestBytes(manifest));
-    try { renameSync(temporary, target); }
+    try { renameWithRetry(temporary, target, options.renameOptions); }
     catch (error) { if (!existsSync(target)) throw error; verify(); }
-  } finally { rmSync(temporary, { recursive: true, force: true }); }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    removeTempPath(temporary, { recursive: true, ignoreErrors: failed, rm: options.rm });
+  }
   return target;
 }

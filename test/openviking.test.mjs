@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cli } from './evolve-workflow-support.mjs';
+import { RM_RETRY_OPTIONS } from '../dist/common.js';
 import { protocol, projectFixture, releaseFromProject, seed, completeSample, childModel, approveWiki } from './openviking-support.mjs';
 import { validateProject } from '../dist/openviking/config.js';
 import { loadRelease, manifestBytes, publishRelease, readProjectHead, sha256, validateManifest } from '../dist/openviking/assets.js';
@@ -331,4 +332,80 @@ test('frozen readers retain composite IDs and original versions after a newer re
   assert.deepEqual(loaded.sources, record.sourceMessageIds);
   assert.equal(f.evolve('kb', 'search', '00123', '--kind', 'episodic').results[0].id, id);
   assert.equal(frozenKnowledgeHash(snapshot.path), snapshot.hash);
+});
+
+test('cacheRelease retries transient Windows lock errors and preserves the original error if cleanup fails', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  const release = await seed(f);
+
+  // 1) Transient EBUSY/EPERM on rename retries and succeeds; finally passes RM_RETRY_OPTIONS.
+  const slept = [];
+  const rmCalls = [];
+  let renameAttempts = 0;
+  const cached = await cacheRelease(
+    f.root,
+    f.client,
+    f.project,
+    release.head.release_id,
+    release.manifest,
+    'all',
+    {
+      renameOptions: {
+        platform: 'win32',
+        delaysMs: [5, 10, 20],
+        sleep: ms => slept.push(ms),
+        rename(from, to) {
+          renameAttempts += 1;
+          if (renameAttempts === 1) throw Object.assign(new Error('transient EBUSY'), { code: 'EBUSY' });
+          if (renameAttempts === 2) throw Object.assign(new Error('transient EPERM'), { code: 'EPERM' });
+          renameSync(from, to);
+        },
+      },
+      rm(path, options) {
+        rmCalls.push({ path, options });
+        rmSync(path, options);
+      },
+    },
+  );
+  assert.equal(renameAttempts, 3);
+  assert.deepEqual(slept, [5, 10]);
+  assert.equal(existsSync(join(cached, 'manifest.json')), true);
+  assert.equal(rmCalls.length, 1);
+  assert.deepEqual(rmCalls[0].options, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+
+  // 2) Exhausted rename error is preserved even when finally cleanup also throws EBUSY.
+  const f2 = projectFixture(t, server);
+  const release2 = await seed(f2);
+  let cleanupPath;
+  const cleanupCalls = [];
+  await assert.rejects(
+    cacheRelease(
+      f2.root,
+      f2.client,
+      f2.project,
+      release2.head.release_id,
+      release2.manifest,
+      'all',
+      {
+        renameOptions: {
+          platform: 'win32',
+          delaysMs: [5],
+          sleep: () => {},
+          rename() {
+            throw Object.assign(new Error('original rename EBUSY'), { code: 'EBUSY' });
+          },
+        },
+        rm(path, options) {
+          cleanupPath = path;
+          cleanupCalls.push(options);
+          throw Object.assign(new Error('cleanup EBUSY should not mask original'), { code: 'EBUSY' });
+        },
+      },
+    ),
+    /original rename EBUSY/,
+  );
+  assert.equal(cleanupCalls.length, 1);
+  assert.deepEqual(cleanupCalls[0], { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+  if (cleanupPath) rmSync(cleanupPath, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
 });
