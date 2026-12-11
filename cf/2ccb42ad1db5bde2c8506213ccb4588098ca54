@@ -1,0 +1,18 @@
+src/closeout.ts
+  h_7f727d5a3fe0e5 699-701,708-740,825-832
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 917-918,920,922-924,926-981
+ui/views/TriageView.tsx
+  h_7f727d5a3fe0e5 51,366-368,426,433-437,465-486
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cf2ccb42ad1db5bde2c8506213ccb4588098ca54",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
