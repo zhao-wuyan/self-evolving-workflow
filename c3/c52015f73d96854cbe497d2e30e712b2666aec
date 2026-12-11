@@ -1,0 +1,40 @@
+src/code.ts
+  h_7f727d5a3fe0e5 1088
+src/common.ts
+  h_7f727d5a3fe0e5 69-96,103,111-113,115
+src/memory-config.ts
+  h_7f727d5a3fe0e5 2,8-9,51,61-63,65
+src/omp/delegate.ts
+  h_7f727d5a3fe0e5 3,8,79,111-113,118
+src/openviking/config.ts
+  h_7f727d5a3fe0e5 2,5,88,95-101
+src/openviking/frozen.ts
+  h_7f727d5a3fe0e5 1,3,34,53
+src/openviking/git.ts
+  h_7f727d5a3fe0e5 2,5,85,116-121
+src/openviking/knowledge.ts
+  h_7f727d5a3fe0e5 1,3,133-146,165,188,190-195
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 6,40,47,262
+src/openviking/skill-publication.ts
+  h_7f727d5a3fe0e5 4,190,192
+src/storage-migration.ts
+  h_7f727d5a3fe0e5 1,4,65,73-75,78
+src/wiki-change.ts
+  h_7f727d5a3fe0e5 9,304,309-311,313
+test/evolve-workflow.test.mjs
+  h_7f727d5a3fe0e5 9,902-923
+test/openviking.test.mjs
+  h_7f727d5a3fe0e5 4,7,336-411
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c3c52015f73d96854cbe497d2e30e712b2666aec",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
