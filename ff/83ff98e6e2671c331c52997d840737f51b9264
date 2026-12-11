@@ -1,0 +1,36 @@
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 785-954
+  h_7f727d5a3fe0e5 114,434
+src/cli/kb-ops.ts
+  h_7f727d5a3fe0e5 6-8,404,406-422,432-433,435-445,447,451,478,487
+ui/bridge.ts
+  h_7f727d5a3fe0e5 261-262,264,272-296
+ui/views/TriageView.tsx
+  h_7f727d5a3fe0e5 51,134-135,139-140,363-366,381-383,385-387,391,423-434,442-526,530-531
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 10,14,76-78,80-84,91-92,104,275,296-354
+ui/styles.css
+  h_7f727d5a3fe0e5 650-655
+src/mcp-app-server.ts
+  h_7f727d5a3fe0e5 322-323,327,332-350
+test/mcp-app-server.test.mjs
+  h_7f727d5a3fe0e5 87-88
+src/cli/options.ts
+  h_7f727d5a3fe0e5 56-57,232
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 381-442
+  h_7f727d5a3fe0e5 27
+src/closeout.ts
+  h_7f727d5a3fe0e5 93-100,102-103,107,111-131,658-669,679,683-684,695,697-699,708-709,716,721-722,726,730-731,735-846,854-904,925-929,932-933,945,1203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ff83ff98e6e2671c331c52997d840737f51b9264",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
