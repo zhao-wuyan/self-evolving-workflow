@@ -1,0 +1,22 @@
+src/closeout.ts
+  h_7f727d5a3fe0e5 10,156-163,272-279
+src/memory-consolidate.ts
+  h_7f727d5a3fe0e5 23,595-602
+src/memory.ts
+  h_7f727d5a3fe0e5 12,1878-1885
+src/upstream/llm.ts
+  h_7f727d5a3fe0e5 155-488,493-496,515-531,533-543,545-554,573-717,720,723-733,735,737-754,756,758-766,769-792,794-813,815-831,833-834,836-853,868-869
+test/prompts.test.mjs
+  h_7f727d5a3fe0e5 23-30,604-806
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d70c7d9ee6fc9ffcb3ffc58d9da4538c0ce7d474",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
