@@ -1,0 +1,20 @@
+src/memory-config.ts
+  h_7f727d5a3fe0e5 2,96-207,212-213,216
+src/panel/triage-service.ts
+  h_7f727d5a3fe0e5 26,226-228
+test/memory-hook-fixes.test.mjs
+  h_7f727d5a3fe0e5 411-510
+test/panel-http.test.mjs
+  h_7f727d5a3fe0e5 590-681
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ff9cdaf072bfa32badd7e1a4152b696bd5cdca28",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
