@@ -165,17 +165,7 @@ function loadDatabaseSync(): typeof SqliteDatabaseSync {
   }
 }
 
-type BunSqlite = { Database: new (path: string, options: { readonly: boolean; create: boolean; strict: boolean }) => SqliteDatabaseSync };
-function loadDatabaseConstructor(): new (path: string, options?: { readOnly?: boolean }) => SqliteDatabaseSync {
-  if (!process.versions.bun) return loadDatabaseSync();
-  const { Database }: BunSqlite = createRequire(import.meta.url)('bun:sqlite');
-  return class extends Database {
-    constructor(path: string, { readOnly = false } = {}) {
-      super(path, { readonly: readOnly, create: !readOnly, strict: true });
-    }
-  };
-}
-export const DatabaseSync = loadDatabaseConstructor();
+export const DatabaseSync = loadDatabaseSync();
 
 export class InputError extends Error {}
 export class NotFoundError extends Error {}
