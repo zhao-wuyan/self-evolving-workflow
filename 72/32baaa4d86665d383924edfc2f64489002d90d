@@ -1,0 +1,36 @@
+src/knowledge-sources.ts
+  h_7f727d5a3fe0e5 70-71,73-74,77
+src/openviking/evolution-scenarios.ts
+  h_7f727d5a3fe0e5 22-31
+src/openviking/knowledge.ts
+  h_7f727d5a3fe0e5 46-71,86-87,94,107
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 20,425,476,480-481,580-581,584-586,596-599,608,614,619-628,632-633,638,642-643,646-662,665,673-674
+src/openviking/memory.ts
+  h_7f727d5a3fe0e5 47-49,58,60,92,96-99,102
+src/openviking/merge.ts
+  h_7f727d5a3fe0e5 16-17,23-34,45,47,52,60
+src/openviking/wiki-publication.ts
+  h_7f727d5a3fe0e5 10,122-127,129
+src/workflow-runtime.ts
+  h_7f727d5a3fe0e5 274-276,293
+test/openviking-evolution.test.mjs
+  h_7f727d5a3fe0e5 5-9,106-204
+test/openviking-init.test.mjs
+  h_7f727d5a3fe0e5 42-68
+test/openviking-wiki-publication.test.mjs
+  h_7f727d5a3fe0e5 6,27-31,241,344-411
+test/openviking.test.mjs
+  h_7f727d5a3fe0e5 19,21-22,284-337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7232baaa4d86665d383924edfc2f64489002d90d",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
