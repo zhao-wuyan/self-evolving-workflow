@@ -426,7 +426,7 @@ interface FinishJob {
   created_at: string; base_release: string; base_commit: string; local_head: string;
   review?: { session: string; evidence: number; runs: ReviewedRun[]; signals: SkillSignal[] };
   scenario_inputs?: Record<string, FrozenScenarios>;
-  candidate_commit?: string; replay_ids: string[]; validation_id?: string;
+  candidate_commit?: string; apply_base?: string; replay_ids: string[]; validation_id?: string;
   manifest?: ProjectManifest; expected_head?: string;
   wiki_consumed?: WikiPublicationChanges;
   memory_consumed?: Record<string, MemorySelection>;
@@ -612,6 +612,11 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
       for (let competition = 0; competition < 2; competition++) {
         const latest = await readProjectHead(client, project);
         const resolution = job.resolution?.release === latest.head.release_id ? job.resolution : undefined;
+        const localHead = workflowHead(root);
+        if (localHead !== job.local_head && localHead !== job.candidate_commit && localHead !== job.apply_base &&
+            localHead !== resolution?.commit && !job.replay_ids.some(id => readSkillReplayReceipt(root, id).candidate === localHead)) {
+          throw new InputError('OPENVIKING_LOCAL_ADVANCED');
+        }
         if (latest.head.release_id !== manifest.parent) {
           const theirs = await loadRelease(client, project, latest.head.release_id);
           const theirBytes = new Map<string, Buffer>();
@@ -633,9 +638,9 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
             resolution && skillAssets(root, resolution.commit));
           manifest = { ...merged.manifest, parent: latest.head.release_id }; bytes = merged.bytes;
           const files = manifest.files.filter(file => isProjectSkillPath(file.path));
-          const current = skillAssets(root, workflowHead(root));
+          const current = skillAssets(root, localHead);
           const removed = current.files.filter(file => !files.some(item => item.path === file.path)).map(file => file.path);
-          manifest.source_commit = createAssetCommit(root, workflowHead(root), files, bytes, removed, 'chore: 合并 OpenViking 并发项目资产');
+          manifest.source_commit = createAssetCommit(root, localHead, files, bytes, removed, 'chore: 合并 OpenViking 并发项目资产');
         }
         const changed = [...new Set([...base.files, ...manifest.files].filter(file => isProjectSkillPath(file.path)).map(file => file.path))]
           .filter(path => stableJson(manifest.files.find(file => file.path === path)) !== stableJson(base.files.find(file => file.path === path))).map(path => ({ path }));
@@ -663,17 +668,13 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
           job.validation_id = validation.id; manifest.verification.validation_id = validation.id;
         }
         job.candidate_commit = manifest.source_commit;
+        job.apply_base = localHead;
         job.manifest = manifest; job.expected_head = latest.raw.toString('base64');
         writeFileSync(join(folder, 'manifest.bin'), manifestBytes(manifest));
         for (const [name, body] of bytes) {
           const target = join(folder, 'candidate-assets', name); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, body);
         }
         saveJob(path, job);
-        const localHead = workflowHead(root);
-        if (localHead !== job.local_head && localHead !== job.candidate_commit && localHead !== resolution?.commit &&
-            !job.replay_ids.some(id => readSkillReplayReceipt(root, id).candidate === localHead)) {
-          throw new InputError('OPENVIKING_LOCAL_ADVANCED');
-        }
         assertManagedClean(root);
         applyAssetCommit(root, localHead, job.candidate_commit!, { verifiedClean: true });
         try {

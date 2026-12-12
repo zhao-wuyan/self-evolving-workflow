@@ -61,6 +61,10 @@ const server = createServer(async (request, response) => {
     const result = { root_uri: input.root_uri, created: [], updated: [], unchanged: [],
       semantic_status: input.defer_processing ? 'deferred' : 'complete', vector_status: input.defer_processing ? 'deferred' : 'complete', queue_status: null };
     for (const op of [...input.operations].sort((a, b) => a.uri.localeCompare(b.uri))) {
+      if (state.concurrentPointer?.uri === op.uri) {
+        files.set(op.uri, Buffer.from(state.concurrentPointer.body, 'base64'));
+        delete state.concurrentPointer;
+      }
       const previous = files.get(op.uri);
       if (op.if_absent && previous || op.expected_sha256 && (!previous || hash(previous) !== op.expected_sha256)) return error(409, 'CONFLICT');
       files.set(op.uri, Buffer.from(op.content_base64, 'base64'));
