@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import extension from '../dist/omp-extension.js';
 import { runBundledWorkflow } from '../dist/omp/cli-bridge.js';
 import { contentSha256 } from '../dist/knowledge-reads.js';
+import { openKnowledgeSources } from '../dist/knowledge-sources.js';
 import { loadRelease, publishRelease, readProjectHead } from '../dist/openviking/assets.js';
 import { workflowDbPath } from '../dist/workflow-runtime.js';
 import { fixture } from './evolve-workflow-support.mjs';
@@ -238,6 +239,16 @@ test('OMP OpenViking release survives head updates and restart; concurrent remot
   assert.equal(exclude.state.remote_reads.length, journal[0].state.remote_reads.length);
   assert.ok(include.state.remote_reads.length > exclude.state.remote_reads.length);
   assert.ok(include.state.remote_reads.every(item => item.release_id === r1.head.release_id));
+
+  f.evolve('openviking', 'config', '--enabled', 'false');
+  const options = { releaseId: r1.head.release_id, pinMemory: true, includeMemory: true };
+  const offline = await openKnowledgeSources(f.root, options);
+  try {
+    assert.equal(offline.backend.active, 'cache');
+    assert.equal((await offline.memory.get(id)).content, 'Remote account 00123 exact identifier.');
+  } finally { offline.memory.close(); }
+  rmSync(join(f.root, '.evolve', 'openviking.json'));
+  await assert.rejects(openKnowledgeSources(f.root, options), /OPENVIKING_PROJECT_REQUIRED/);
 });
 
 test('OMP cancelled or switched asynchronous calls cannot persist to or append in the new session', async t => {

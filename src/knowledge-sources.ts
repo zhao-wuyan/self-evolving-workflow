@@ -67,14 +67,15 @@ export async function openKnowledgeSources(root: string, options: {
     ...(options.includeMemory ? { memory: new MemoryStore(options.db ?? defaultMemoryDbPath(root), { namespace: options.namespace }) } : {}),
     backend: { configured: project?.enabled === false || !project ? 'local' : 'openviking', active: 'local', ...(fallback ? { fallback_reason: fallback } : {}) },
   });
+  const pinnedRelease = session?.openviking?.release_id ?? receipt?.release_id ?? options.releaseId;
   // 停用仍可验证固定版本的缓存，缺失项目描述则无法核对绑定。
-  if (!project && (session?.openviking || receipt)) throw new InputError('OPENVIKING_PROJECT_REQUIRED');
+  if (!project && pinnedRelease) throw new InputError('OPENVIKING_PROJECT_REQUIRED');
   if (session && !session.openviking) return local();
   if (!project) {
     if (options.memoryBackend === 'openviking') throw new InputError('OPENVIKING_PROJECT_REQUIRED');
     return local();
   }
-  if (!session?.openviking && !receipt && (project.enabled === false || options.memoryBackend === 'local')) return local();
+  if (!pinnedRelease && (project.enabled === false || options.memoryBackend === 'local')) return local();
   if (session?.openviking && (session.openviking.phase !== 'ready' || session.openviking.project_id !== project.project_id)) {
     throw new InputError('OPENVIKING_ASSETS_NOT_READY');
   }
@@ -84,7 +85,6 @@ export async function openKnowledgeSources(root: string, options: {
   if (options.releaseId && session?.openviking && options.releaseId !== session.openviking.release_id) {
     throw new InputError('OPENVIKING_READ_BINDING_MISMATCH');
   }
-  const pinnedRelease = session?.openviking?.release_id ?? receipt?.release_id ?? options.releaseId;
   try {
     const client = new OpenVikingClient(project.enabled === false);
     const release = pinnedRelease ?? (await readProjectHead(client, project)).head.release_id;
