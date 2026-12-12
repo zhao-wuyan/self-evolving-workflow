@@ -160,18 +160,31 @@ test('a Skill candidate cannot resolve a conflicting Wiki approval', async t => 
   assert.equal((await readProjectHead(f.client, f.project)).head.release_id, head.release_id);
 });
 
-test('Wiki-only closeout revalidates a concurrent Skill with pinned policy cases and no generated inputs', async t => {
+test('Wiki-only closeout revalidates concurrent Skills through a second CAS attempt', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server); childModel(f, server);
   const base = await seed(f);
   f.open('wiki-merge', 'sample'); completeSample(f, 'wiki-merge');
   const page = approveWiki(new Wiki(f.root), 'entries/approved', 'Local rule');
   const remote = projectFixture(t, server, { id: f.project.project_id });
-  const theirs = await evolvedRelease(remote, base);
+  await evolvedRelease(remote, base);
+  const before = await readProjectHead(remote.client, remote.project);
+  const remotePage = approveWiki(new Wiki(remote.root), 'entries/next', 'Concurrent remote rule');
+  const note = 'skills/sample/concurrent.txt';
+  remote.write(note, 'Published during the first CAS attempt');
+  remote.git('add', note); remote.git('commit', '-qm', '测试: 发布并发 Skill 附件');
+  const next = releaseFromProject(remote, before.head.release_id);
+  const latest = await publishRelease(remote.client, remote.project, next.manifest, next.bytes, before.raw);
+  const after = await readProjectHead(remote.client, remote.project);
+  const pointer = remote.project.root_uri + '/current.json';
+  await server.update({ files: { [pointer]: before.raw.toString('base64') }, concurrentPointer: { uri: pointer, body: after.raw.toString('base64') } });
+
   const result = f.sealSession('wiki-merge').asset_publication;
   const merged = await loadRelease(f.client, f.project, result.published_release);
-  assert.equal(merged.parent, theirs.head.release_id);
-  assert.equal(merged.wiki[0].approval.id, page.id);
+  assert.equal(merged.parent, latest.release_id);
+  assert.deepEqual(merged.wiki.map(item => item.approval.id).sort(), [page.id, remotePage.id].sort());
+  assert.equal(f.git('show', 'HEAD:' + note), 'Published during the first CAS attempt');
+  assert.equal((await readProjectHead(f.client, f.project)).head.release_id, result.published_release);
   assert.deepEqual(merged.verification.replay_ids, []);
   const proof = JSON.parse(readFileSync(join(f.git('rev-parse', '--absolute-git-dir'), 'evolve-validations', merged.verification.validation_id + '.json')));
   assert.equal(proof.commit, merged.source_commit);
