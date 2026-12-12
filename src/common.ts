@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { DatabaseSync as SqliteDatabaseSync } from 'node:sqlite';
+import type { DatabaseSync as SqliteDatabaseSync, StatementSync } from 'node:sqlite';
 
 export const EVOLVE_DIR = '.evolve';
 export const LEGACY_AGENT_MEMORY_DIR = '.agent-memory';
@@ -165,13 +165,35 @@ function loadDatabaseSync(): typeof SqliteDatabaseSync {
   }
 }
 
-type BunSqlite = { Database: new (path: string, options: { readonly: boolean; create: boolean; strict: boolean }) => SqliteDatabaseSync };
+type BunSqlite = {
+  Database: new (path: string, options: { readonly: boolean; create: boolean; strict: boolean }) => SqliteDatabaseSync;
+};
+type BunStatement = StatementSync & { finalize(): void };
 function loadDatabaseConstructor(): new (path: string, options?: { readOnly?: boolean }) => SqliteDatabaseSync {
   if (!process.versions.bun) return loadDatabaseSync();
   const { Database }: BunSqlite = createRequire(import.meta.url)('bun:sqlite');
+  // bun:sqlite 的 close() 不释放语句，文件句柄要等 GC 才放开，刚关闭的缓存目录在 Windows 上因此无法改名或删除。
+  // 同一 SQL 复用一条语句（同 db.query），条数随 SQL 种类有界；代价是同一 SQL 的惰性 iterate 不能嵌套。
   return class extends Database {
+    private readonly statements = new Map<string, BunStatement>();
+
     constructor(path: string, { readOnly = false } = {}) {
       super(path, { readonly: readOnly, create: !readOnly, strict: true });
+    }
+
+    prepare(sql: string) {
+      let statement = this.statements.get(sql);
+      if (!statement) {
+        statement = super.prepare(sql) as BunStatement;
+        this.statements.set(sql, statement);
+      }
+      return statement;
+    }
+
+    close() {
+      for (const statement of this.statements.values()) statement.finalize();
+      this.statements.clear();
+      super.close();
     }
   };
 }
