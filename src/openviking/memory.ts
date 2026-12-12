@@ -44,9 +44,9 @@ export class OpenVikingMemoryReader implements MemoryReader {
       throw new InputError('OPENVIKING_ASSET_HASH_MISMATCH');
     }
     const id = remoteMemoryId(release, item.origin_id);
-    this.reads.push({ record_id: id, origin_id: item.origin_id, release_id: release,
-      uri: `${this.project.root_uri}/releases/${release}/${item.path}`, content_sha256: file.sha256, fetched_at: fetched, via });
-    return { ...item.metadata, id, content: body.toString('utf8') };
+    const evidence = { record_id: id, origin_id: item.origin_id, release_id: release,
+      uri: `${this.project.root_uri}/releases/${release}/${item.path}`, content_sha256: file.sha256, fetched_at: fetched, via };
+    return { record: { ...item.metadata, id, content: body.toString('utf8') }, evidence };
   }
   async get(id: string, options: { knowledgeReads?: KnowledgeReads; fromSearchId?: string } = {}) {
     const parsed = parseRemoteMemoryId(id);
@@ -55,8 +55,9 @@ export class OpenVikingMemoryReader implements MemoryReader {
     const manifest = parsed.release === this.release ? this.manifest : await loadRelease(this.client, this.project, parsed.release);
     const entry = manifest.memory.find(item => item.origin_id === parsed.origin);
     if (!entry) return;
-    const record = await this.record(parsed.release, manifest, entry);
+    const { record, evidence } = await this.record(parsed.release, manifest, entry);
     options.knowledgeReads?.recordRead({ kind: 'memory', id: record.id, content: record.content, version: record.version, fromSearchId: options.fromSearchId });
+    this.reads.push(evidence);
     return record;
   }
   async search(query: string, options: MemorySearchOptions = {}): Promise<MemorySearchResult> {
@@ -88,17 +89,17 @@ export class OpenVikingMemoryReader implements MemoryReader {
     const hits: MemorySearchResult['results'] = [];
     let matched = 0;
     let hasNext = false;
+    const evidence: OpenVikingReadEvidence[] = [];
     for (const candidate of candidates) {
       if (!exact && matched++ < offset) continue;
       if (!exact && hits.length === limit) { hasNext = true; break; }
-      const evidenceOffset = this.reads.length;
-      const record = await this.record(this.release, this.manifest, candidate.item);
-      if (exact && (!exactMemoryValues(record.content).includes(text) || matched++ < offset)) {
-        this.reads.length = evidenceOffset; continue;
-      }
-      if (hits.length === limit) { this.reads.length = evidenceOffset; hasNext = true; break; }
+      const { record, evidence: readEvidence } = await this.record(this.release, this.manifest, candidate.item);
+      if (exact && (!exactMemoryValues(record.content).includes(text) || matched++ < offset)) continue;
+      if (hits.length === limit) { hasNext = true; break; }
+      evidence.push(readEvidence);
       hits.push({ ...record, score: candidate.score });
     }
+    this.reads.push(...evidence);
     return { strategy: exact ? 'exact' : 'openviking', results: hits,
       ...(options.page === undefined ? {} : { pagination: pagination(page, limit, hasNext) }) };
   }

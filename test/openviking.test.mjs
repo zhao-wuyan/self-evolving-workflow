@@ -16,7 +16,10 @@ import { MemoryStore, defaultMemoryDbPath } from '../dist/memory.js';
 import { openKnowledgeSources } from '../dist/knowledge-sources.js';
 import { createSearchServer } from '../dist/http.js';
 import { Wiki } from '../dist/wiki.js';
+import { appendRemoteReads } from '../dist/openviking/evidence.js';
 import { applyWikiChange, proposeWikiChange } from '../dist/wiki-change.js';
+import { KnowledgeReads } from '../dist/knowledge-reads.js';
+import { search } from '../dist/search.js';
 
 test('project identity, private roots and connection errors remain isolated and redacted', async t => {
   const server = await protocol(t);
@@ -276,6 +279,60 @@ test('configuration can unplug OpenViking; outages fall back visibly without byp
   assert.throws(() => f.evolve('kb', 'get', id, '--kind', 'episodic'));
   f.evolve('openviking', 'config', '--failure-policy', 'fail');
   assert.throws(() => f.evolve('search', 'deployment', '--mode', 'context', '--include-memory'), /503/);
+});
+
+test('a pinned OpenViking binding fails closed when its project descriptor disappears', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  await seed(f);
+  f.open('pinned-binding', 'sample');
+  const trace = join(f.root, '.agent-memory', 'binding-reads.json');
+  f.evolve('kb', 'search', 'deployment', '--kind', 'episodic', '--reads', trace);
+  const projectFile = join(f.root, '.evolve', 'openviking.json');
+  rmSync(projectFile);
+  await assert.rejects(openKnowledgeSources(f.root, { session: 'pinned-binding', includeMemory: true }), /OPENVIKING_PROJECT_REQUIRED/);
+  await assert.rejects(openKnowledgeSources(f.root, { traceFile: trace, includeMemory: true }), /OPENVIKING_PROJECT_REQUIRED/);
+  assert.equal((await openKnowledgeSources(f.root, { includeMemory: false })).backend.active, 'local');
+});
+
+test('partial remote search fallback reports only final local results and keeps prior read evidence', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  const store = new MemoryStore(defaultMemoryDbPath(f.root));
+  await store.put({ id: 'remote-first', content: 'Deployment record 00123 00555' });
+  await store.put({ id: 'remote-second', content: 'Deployment record 00456 00555' });
+  await store.put({ id: 'local-only', content: 'Deployment local guidance 00555' });
+  store.close();
+  selectMemory(f.root, 'remote-first', 'share');
+  selectMemory(f.root, 'remote-second', 'share');
+  const release = await seed(f);
+  const session = 'partial-reads';
+  f.open(session, 'sample');
+  const run = f.next(session);
+  f.evolve('run', 'skill-read', run.run_id, '--session', session);
+  const sources = await openKnowledgeSources(f.root, { session, includeMemory: true });
+  f.dispose(() => sources.memory.close());
+  const firstId = `ov:${release.head.release_id}:${Buffer.from('remote-first').toString('base64url')}`;
+  const reads = new KnowledgeReads();
+  const lookup = query => search(sources, query, { scope: 'memory', knowledgeReads: reads });
+  // 只有第一条命中已缓存。断线后精确搜索先命中缓存，再因第二条下载失败回退。
+  assert.equal((await lookup('00123')).memory.results[0].id, firstId);
+  await server.update({ unavailable: true });
+  const [fallback, concurrent] = await Promise.all([lookup('00555'), sources.memory.get(firstId, { knowledgeReads: reads })]);
+  assert.equal(concurrent.id, firstId);
+  assert.equal(sources.backend.active, 'local');
+  const ids = fallback.memory.results.map(item => item.id);
+  assert.ok(ids.includes('local-only'));
+  assert.ok(ids.every(id => !id.startsWith('ov:')));
+  const receipt = reads.toJSON();
+  assert.deepEqual(receipt.searches.at(-1).returned_ids, ids);
+  const evidence = sources.memory.drainRemoteReads();
+  assert.deepEqual(evidence.map(item => [item.record_id, item.via]), [[firstId, 'network'], [firstId, 'cache']]);
+  const trace = join(run.run_dir, 'knowledge-reads.json');
+  appendRemoteReads(trace + '.openviking.json', f.project.project_id, release.head.release_id, evidence);
+  writeFileSync(trace, JSON.stringify(receipt));
+  f.finish(session, run, 'Partial search fell back to local Memory');
+  assert.equal(f.status(session).runs.at(-1).status, 'sealed');
 });
 
 test('frozen Memory rejects writes before calling a model and retains identical logical bytes', async t => {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { protocol, projectFixture, releaseFromProject, seed, completeSample } from './openviking-support.mjs';
-import { loadRelease, publishRelease, readProjectHead } from '../dist/openviking/assets.js';
+import { downloadAsset, loadRelease, publishRelease, readProjectHead } from '../dist/openviking/assets.js';
 import { selectMemory } from '../dist/openviking/knowledge.js';
 import { Wiki } from '../dist/wiki.js';
 import { applyWikiChange, proposeWikiChange } from '../dist/wiki-change.js';
@@ -23,6 +23,11 @@ const isWrite = call => call.path === '/api/v1/content/batch-write' || call.path
 const isModel = call => call.path === '/chat/completions';
 const remoteHead = async f => (await readProjectHead(f.client, f.project)).head.release_id;
 const localCalls = async server => (await server.inspect()).calls;
+
+function commitWikiOnlyPolicy(f) {
+  f.write('evolution.json', JSON.stringify({ schema_version: 'evolve-openviking-policy/1.0', targets: [] }));
+  f.git('add', 'evolution.json'); f.git('commit', '-qm', '测试: 固定仅同步策略');
+}
 
 // 断言 CLI 在本地正式 Wiki 应用后返回真实的、离线同步提示。
 function assertSyncHint(result, entries, root) {
@@ -233,8 +238,7 @@ test('发布批准可重放、确认文件丢失可恢复且指针响应丢失�
 test('完成 Session 后新增 Wiki 独立发布且不改变已固定 Session', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { minimalSkills: true });
-  f.write('evolution.json', JSON.stringify({ schema_version: 'evolve-openviking-policy/1.0', targets: [] }));
-  f.git('add', 'evolution.json'); f.git('commit', '-qm', '测试: 固定仅同步策略');
+  commitWikiOnlyPolicy(f);
   await seed(f);
   f.open('post-closeout', 'sample');
   completeSample(f, 'post-closeout');
@@ -335,6 +339,74 @@ test('未配置、禁用与隔离 scope 的本地写入不提供上传下一步'
   assert.equal(disabled.openviking_sync.preview, undefined);
 
   assert.equal((await localCalls(server)).length, configuredCalls, '本地写入不得触网');
+});
+
+test('Session 自动收尾拒绝基于本机 A 的审批 C 覆盖已固定的远端 B', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { minimalSkills: true });
+  commitWikiOnlyPolicy(f);
+  const original = approve(new Wiki(f.root), 'entries/session-fork', 'Original deployment rule A.');
+  await seed(f);
+
+  const other = projectFixture(t, server, { id: f.project.project_id, minimalSkills: true });
+  other.write(`wiki/${original.entry}.md`, original.after);
+  other.evolve('kb', 'update', original.entry, 'Remote deployment rule B.', '--apply', '--evidence', 'fixture:remote');
+  const preview = other.evolve('openviking', 'knowledge', 'preview', original.entry);
+  const remote = other.evolve('openviking', 'knowledge', 'publish', '--approval', preview.approval);
+  const before = await readProjectHead(f.client, f.project);
+
+  // 远端在 Session 打开前已经是 B，排除并发合并或 CAS 代替基线检查的可能。
+  const session = 'stale-wiki-baseline';
+  assert.equal(f.open(session, 'sample').openviking.release_id, remote.release_id);
+  const local = f.evolve('kb', 'update', original.entry, 'Local deployment rule C.', '--apply', '--evidence', 'fixture:local');
+  assert.equal(local.before, original.after);
+  const conflict = /OPENVIKING_PUBLICATION_CONFLICT: entries\/session-fork/;
+  assert.throws(() => f.evolve('openviking', 'knowledge', 'preview', original.entry), conflict);
+  completeSample(f, session);
+  const calls = (await localCalls(server)).length;
+  const gitHead = f.git('rev-parse', 'HEAD');
+  assert.throws(() => f.sealSession(session), error => {
+    assert.match(JSON.parse(error.stdout).asset_publication.error, conflict);
+    return true;
+  });
+  const closed = f.status(session);
+  assert.equal(closed.status, 'completed');
+  assert.equal(closed.openviking.publication.state, 'conflict');
+  assert.match(closed.openviking.publication.error, conflict);
+  assert.deepEqual((await readProjectHead(f.client, f.project)).raw, before.raw);
+  assert.equal(f.git('rev-parse', 'HEAD'), gitHead);
+  assert.equal((await localCalls(server)).slice(calls).filter(isWrite).length, 0);
+});
+
+test('Session 自动收尾发布从远端基线延伸的多步审批和首次发布的 Wiki', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { minimalSkills: true });
+  commitWikiOnlyPolicy(f);
+  const original = approve(new Wiki(f.root), 'entries/session-chain', 'Original approved deployment rule.');
+  const base = await seed(f);
+
+  const session = 'approved-wiki-chain';
+  f.open(session, 'sample');
+  const intermediate = f.evolve('kb', 'update', original.entry, 'Intermediate deployment rule.', '--apply', '--evidence', 'fixture:intermediate');
+  const latest = f.evolve('kb', 'update', original.entry, 'Final deployment rule.', '--apply', '--evidence', 'fixture:final');
+  assert.equal(latest.before, intermediate.after);
+  assert.notEqual(latest.before, original.after);
+  const first = approve(new Wiki(f.root), 'entries/session-first', 'A newly approved deployment rule.');
+  completeSample(f, session);
+
+  const closed = f.sealSession(session);
+  const publication = closed.asset_publication.openviking.publication;
+  assert.equal(publication.state, 'published');
+  assert.equal(await remoteHead(f), publication.release_id);
+  const release = await loadRelease(f.client, f.project, publication.release_id);
+  assert.equal(release.parent, base.head.release_id);
+  assert.equal(release.verification.session_id, session);
+  for (const change of [latest, first]) {
+    const entry = release.wiki.find(item => item.entry === change.entry);
+    assert.equal(entry?.approval.id, change.id);
+    const file = release.files.find(file => file.path === entry.path);
+    assert.equal((await downloadAsset(f.client, f.project, file)).toString('utf8'), change.after);
+  }
 });
 
 test('已发布 Wiki 的连续审批与退役保留可追溯版本且不覆盖分叉', async t => {

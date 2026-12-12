@@ -19,6 +19,16 @@ export function frozenScenarioTarget(root: string, target: EvolutionTarget, fold
   return { ...target, scenarios: relative(root, file).replaceAll('\\', '/') };
 }
 
+// 远端变更只需复验已有场景，不用本轮信号生成新用例。
+export function freezePolicyScenarios(root: string, base: string, target: EvolutionTarget, folder: string,
+  expected: string, sources: string[] = []): FrozenScenarios {
+  const bytes = readFileSync(join(root, target.scenarios));
+  if (sha256(bytes) !== expected) throw new InputError('OPENVIKING_REPLAY_INPUT_CHANGED: ' + target.entry);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'scenarios.json'), bytes);
+  return { base, sources, sha256: expected };
+}
+
 export async function prepareEvolutionScenarios(root: string, base: string, target: EvolutionTarget, folder: string,
   snapshot: string, signals: SkillSignal[]): Promise<FrozenScenarios> {
   const originals: Scenario[] = JSON.parse(readFileSync(join(root, target.scenarios), 'utf8'));

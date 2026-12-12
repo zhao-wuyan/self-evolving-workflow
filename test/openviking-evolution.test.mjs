@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { protocol, projectFixture, seed, fakeAgy, completeSample, childModel, evolvedRelease } from './openviking-support.mjs';
-import { loadRelease, publishRelease, readProjectHead, sha256 } from '../dist/openviking/assets.js';
-import { fileRecord } from '../dist/openviking/knowledge.js';
+import { protocol, projectFixture, seed, fakeAgy, completeSample, childModel, evolvedRelease, approveWiki, releaseFromProject } from './openviking-support.mjs';
+import { downloadAsset, loadRelease, publishRelease, readProjectHead, sha256 } from '../dist/openviking/assets.js';
+import { fileRecord, selectMemory } from '../dist/openviking/knowledge.js';
+import { MemoryStore, defaultMemoryDbPath } from '../dist/memory.js';
+import { Wiki } from '../dist/wiki.js';
 import { createAssetCommit } from '../dist/openviking/git.js';
 import { mergeProjectAssets } from '../dist/openviking/merge.js';
 import { frozenKnowledgeHash } from '../dist/openviking/frozen.js';
@@ -99,6 +101,105 @@ test('Agy rejection, foreign evidence and post-apply runner failures never advan
       assert.equal((await readProjectHead(f.client, f.project)).head.release_id, base.head.release_id);
     });
   }
+});
+
+test('manual Skill resolution keeps remote Wiki, unshares and independent Skill files', async t => {
+  const server = await protocol(t);
+  const remote = projectFixture(t, server, { driver: true });
+  const memory = new MemoryStore(defaultMemoryDbPath(remote.root));
+  try { await memory.put({ id: 'withdrawn', content: 'No longer shared' }); }
+  finally { memory.close(); }
+  selectMemory(remote.root, 'withdrawn', 'share');
+  const base = await seed(remote);
+  const f = projectFixture(t, server, { driver: true, id: remote.project.project_id });
+  childModel(f, server); fakeAgy(f);
+  f.open('resolve', 'sample');
+  completeSample(f, 'resolve', 'Deployment failed at the missing migration gate');
+  const localPage = approveWiki(new Wiki(f.root), 'entries/local', 'Local rule');
+  const remotePage = approveWiki(new Wiki(remote.root), 'entries/remote', 'Remote rule');
+  selectMemory(remote.root, 'withdrawn', 'unshare');
+  const note = 'skills/sample/remote.txt';
+  remote.write(note, 'Independent remote change');
+  remote.git('add', note); remote.git('commit', '-qm', '测试: 并发添加附件');
+  const theirs = await evolvedRelease(remote, base, 'Verify migration_approval and the remote build before release.');
+  await server.update({ model: 'signal' });
+  assert.throws(() => f.sealSession('resolve'));
+  assert.match(f.status('resolve').openviking.publication.error, /MERGE_CONFLICT: .*skills\/sample\/SKILL.md/);
+  assert.equal((await readProjectHead(f.client, f.project)).head.release_id, theirs.head.release_id);
+  f.write(f.entry, f.git('show', 'HEAD:' + f.entry) + '\nManual resolution.\n');
+  f.git('add', f.entry); f.git('commit', '-qm', '测试: 手动解决 Skill 冲突');
+  const result = f.evolve('openviking', 'finish', ...f.fence('resolve'), '--candidate-commit', f.git('rev-parse', 'HEAD'));
+  const merged = await loadRelease(f.client, f.project, result.published_release);
+  assert.equal(merged.parent, theirs.head.release_id);
+  assert.equal(merged.source_commit, f.git('rev-parse', 'HEAD'));
+  assert.match(f.git('show', 'HEAD:' + f.entry), /Manual resolution/);
+  assert.equal(f.git('show', 'HEAD:' + note), 'Independent remote change');
+  assert.deepEqual(merged.memory, []);
+  assert.ok(!merged.files.some(file => file.path.startsWith('memory/')));
+  for (const page of [localPage, remotePage]) {
+    const published = merged.wiki.find(item => item.entry === page.entry);
+    assert.equal(published.approval.id, page.id);
+    const body = await downloadAsset(f.client, f.project, merged.files.find(item => item.path === published.path));
+    assert.equal(body.toString(), page.after);
+  }
+});
+
+test('a Skill candidate cannot resolve a conflicting Wiki approval', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server); childModel(f, server);
+  const base = await seed(f);
+  f.open('wiki-conflict', 'sample'); completeSample(f, 'wiki-conflict');
+  approveWiki(new Wiki(f.root), 'entries/same', 'Local decision');
+  const remote = projectFixture(t, server, { id: f.project.project_id });
+  approveWiki(new Wiki(remote.root), 'entries/same', 'Remote decision');
+  const theirs = releaseFromProject(remote, base.head.release_id);
+  const head = await publishRelease(f.client, f.project, theirs.manifest, theirs.bytes, (await readProjectHead(f.client, f.project)).raw);
+  assert.throws(() => f.sealSession('wiki-conflict'));
+  assert.throws(() => f.evolve('openviking', 'finish', ...f.fence('wiki-conflict'), '--candidate-commit', f.git('rev-parse', 'HEAD')),
+    /OPENVIKING_MERGE_CONFLICT: .*entries\/same/);
+  assert.equal((await readProjectHead(f.client, f.project)).head.release_id, head.release_id);
+});
+
+test('Wiki-only closeout revalidates a concurrent Skill with pinned policy cases and no generated inputs', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server); childModel(f, server);
+  const base = await seed(f);
+  f.open('wiki-merge', 'sample'); completeSample(f, 'wiki-merge');
+  const page = approveWiki(new Wiki(f.root), 'entries/approved', 'Local rule');
+  const remote = projectFixture(t, server, { id: f.project.project_id });
+  const theirs = await evolvedRelease(remote, base);
+  const result = f.sealSession('wiki-merge').asset_publication;
+  const merged = await loadRelease(f.client, f.project, result.published_release);
+  assert.equal(merged.parent, theirs.head.release_id);
+  assert.equal(merged.wiki[0].approval.id, page.id);
+  assert.deepEqual(merged.verification.replay_ids, []);
+  const proof = JSON.parse(readFileSync(join(f.git('rev-parse', '--absolute-git-dir'), 'evolve-validations', merged.verification.validation_id + '.json')));
+  assert.equal(proof.commit, merged.source_commit);
+  assert.equal(proof.targets[0].entry, f.entry);
+  assert.equal(proof.targets[0].scenarios_sha256, sha256(readFileSync(join(f.root, 'tools/scenarios.json'))));
+  assert.deepEqual(proof.targets[0].observations.map(item => item.passed), [true, true]);
+  assert.ok(!(await server.inspect()).calls.some(call => call.input?.messages?.[0]?.content.startsWith('Suggest data-only replay inputs')));
+});
+
+test('failed concurrent replay leaves the pointer unchanged and retry rejects altered frozen cases', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server); childModel(f, server);
+  const base = await seed(f);
+  f.open('bad-merge', 'sample'); completeSample(f, 'bad-merge');
+  approveWiki(new Wiki(f.root), 'entries/approved', 'Local rule');
+  const remote = releaseFromProject(f, base.head.release_id);
+  const path = 'skills/sample/remote.txt';
+  const body = Buffer.from('Changed package still fails the migration case');
+  remote.bytes.set(path, body); remote.manifest.files.push(fileRecord(path, body));
+  const head = await publishRelease(f.client, f.project, remote.manifest, remote.bytes, (await readProjectHead(f.client, f.project)).raw);
+  const local = f.git('rev-parse', 'HEAD');
+  assert.throws(() => f.sealSession('bad-merge'));
+  const cases = `.agent-memory/openviking/jobs/bad-merge/${sha256(f.entry)}-evolution/scenarios.json`;
+  assert.equal(sha256(readFileSync(join(f.root, cases))), sha256(readFileSync(join(f.root, 'tools/scenarios.json'))));
+  f.write(cases, '[]');
+  assert.throws(() => f.evolve('openviking', 'finish', ...f.fence('bad-merge')), /OPENVIKING_REPLAY_INPUT_CHANGED/);
+  assert.equal(f.git('rev-parse', 'HEAD'), local);
+  assert.equal((await readProjectHead(f.client, f.project)).head.release_id, head.release_id);
 });
 
 test('merged Skill trees are replayed on the frozen knowledge before their release can become current', async t => {
