@@ -39,6 +39,33 @@ test('init commits profile, bundled Skills, and local .evolve/agents into .evolv
   assert.equal(f.evolve('openviking', 'config', '--enabled', 'false').backend, 'local');
 });
 
+test('a preparing remote Session can repair its pending Skill through the fenced CLI before binding', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { minimalSkills: true });
+  f.write('evolution.json', JSON.stringify({ schema_version: 'evolve-openviking-policy/1.0', targets: [] }));
+  f.git('add', 'evolution.json'); f.git('commit', '-qm', '测试: 仅同步资产');
+  const base = await seed(f);
+
+  assert.throws(() => f.open('repair-chain', 'missing-skill'), /Workflow package is unavailable/);
+  const pending = f.status('repair-chain');
+  assert.equal(pending.openviking.phase, 'preparing');
+  assert.throws(() => f.open('blocked-by-unrepaired-chain', 'sample'), /OPENVIKING_ACTIVE_SESSION/);
+  assert.throws(() => f.next('repair-chain'), /OPENVIKING_ASSETS_NOT_READY/);
+
+  const repaired = f.evolve('session', 'step', 'update', ...f.fence('repair-chain', pending.orchestration_revision),
+    '--step-id', pending.steps[0].id, '--command', 'sample');
+  assert.equal(f.status('repair-chain').steps[0].command, 'sample');
+  assert.throws(() => f.next('repair-chain'), /OPENVIKING_ASSETS_NOT_READY/);
+  const ready = f.evolve('openviking', 'sync', ...f.fence('repair-chain', repaired.orchestration_revision));
+  assert.equal(ready.openviking.phase, 'ready');
+  assert.equal(ready.openviking.release_id, base.head.release_id);
+  const run = completeSample(f, 'repair-chain');
+  assert.equal(run.skill_ref.skill_id, 'sample');
+  assert.equal(run.skill_ref.commit, ready.openviking.skill_commit);
+  f.sealSession('repair-chain');
+  assert.equal(f.open('after-repair', 'sample').openviking.phase, 'ready');
+});
+
 test('init reuses a single existing managed Skill root, rejects multiple roots, and optionally updates AGENTS.md', async t => {
   const server = await protocol(t);
   // 1. 已提交单宿主插件目录时直接复用，不额外装第二套 Skills。

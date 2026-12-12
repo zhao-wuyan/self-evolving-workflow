@@ -17,7 +17,7 @@ import { assetPath, downloadAsset, loadRelease, manifestBytes, publishRelease, r
 import { acknowledgeKnowledge, cacheRelease, exportMemory, exportWiki, fileRecord, sourceWikiHashes, type WikiPublicationChanges, type MemorySelection } from './knowledge.js';
 import { applyAssetCommit, applyMaterializedAssetCommit, assertCleanIndex, assertManagedClean, createAssetCommit, gitBytes, gitText, skillAssets } from './git.js';
 import { freezeKnowledge, frozenKnowledgeHash } from './frozen.js';
-import { frozenScenarioTarget, prepareEvolutionScenarios, type FrozenScenarios } from './evolution-scenarios.js';
+import { freezePolicyScenarios, frozenScenarioTarget, prepareEvolutionScenarios, type FrozenScenarios } from './evolution-scenarios.js';
 import { mergeProjectAssets } from './merge.js';
 import { defaultEvolutionPolicyPath, requireCommittedPolicyFiles } from './policy.js';
 import type { AssetFile, EvolutionTarget, OpenVikingProject, ProjectManifest } from './types.js';
@@ -418,7 +418,7 @@ export async function prepareSession(root: string, store: WorkflowStore, id: str
 
 interface FinishJob {
   policy_sha256?: string;
-  resolved_against?: string;
+  resolution?: { release: string; commit: string };
   created_at: string; base_release: string; base_commit: string; local_head: string;
   review?: { session: string; evidence: number; runs: ReviewedRun[]; signals: SkillSignal[] };
   scenario_inputs?: Record<string, FrozenScenarios>;
@@ -469,10 +469,12 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
       const policy = policyPath && readPolicy(root, policyPath);
       const evolutionTargets = policy ? policy.targets : [];
       const targetSignals = new Map<string, SkillSignal[]>();
+      const policyInputs = new Map<string, string>();
       if (policyPath) {
         const inputs = [policyPath, ...evolutionTargets.flatMap(target => [target.runner, target.scenarios])];
         requireCommittedPolicyFiles(root, inputs);
-        const policyHash = sha256(stableJson(inputs.map(path => [path, sha256(readFileSync(join(root, path)))])));
+        for (const input of new Set(inputs)) policyInputs.set(input, sha256(readFileSync(join(root, input))));
+        const policyHash = sha256(stableJson(inputs.map(path => [path, policyInputs.get(path)])));
         if (job.policy_sha256 && job.policy_sha256 !== policyHash) throw new InputError('OPENVIKING_POLICY_CHANGED');
         job.policy_sha256 = policyHash; saveJob(path, job);
       } else if (job.policy_sha256) throw new InputError('OPENVIKING_POLICY_CHANGED');
@@ -571,11 +573,13 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
       }
       if (candidateCommit) {
         if (assets.publication?.state !== 'conflict' || !existsSync(join(folder, 'theirs.json'))) throw new InputError('OPENVIKING_RESOLUTION_NOT_EXPECTED');
-        const changed = gitText(root, ['diff', '--name-only', job.candidate_commit, candidateCommit]).split(/\r?\n/).filter(Boolean);
+        const commit = gitText(root, ['rev-parse', '--verify', '--end-of-options', candidateCommit + '^{commit}']);
+        const changed = gitText(root, ['diff', '--no-renames', '--name-only', '-z', job.candidate_commit, commit, '--']).split('\0').filter(Boolean);
         if (changed.some(path => !isProjectSkillPath(path))) throw new InputError('OPENVIKING_CANDIDATE_UNMANAGED_CHANGES');
         const theirs: ProjectManifest = JSON.parse(readFileSync(join(folder, 'theirs.json'), 'utf8'));
-        job.resolved_against = sha256(manifestBytes(theirs));
-        job.candidate_commit = candidateCommit; delete job.manifest; saveJob(path, job);
+        // 保留原始 ours 和共同基线。只有完成三方合并后才能推进 parent。
+        job.resolution = { release: sha256(manifestBytes(theirs)), commit };
+        saveJob(path, job);
       }
       const candidate = skillAssets(root, job.candidate_commit);
       const baseSkills = base.files.filter(file => isProjectSkillPath(file.path));
@@ -585,7 +589,10 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
       if (changedSkillPaths.some(path => !affected.some(target => path.startsWith(dirname(target.entry).replaceAll('\\', '/') + '/')))) {
         throw new InputError('OPENVIKING_EVOLUTION_TARGET_MISSING');
       }
-      if (affected.length && !job.replay_ids.length) throw new InputError('OPENVIKING_REPLAY_REQUIRED');
+      // 仅发布知识的任务也可能已经合入并验证了远端 Skill，无本地演进回执。
+      const verifiedMerge = job.manifest?.verification.kind === 'knowledge' && job.manifest.verification.validation_id &&
+        job.manifest.source_commit === job.candidate_commit && job.manifest.parent !== job.base_release;
+      if (affected.length && !job.replay_ids.length && !verifiedMerge) throw new InputError('OPENVIKING_REPLAY_REQUIRED');
       if (!changedSkillPaths.length && !knowledgeChanged && !job.manifest) {
         acknowledgeKnowledge(root, wiki.consumed, memory.consumed);
         return store.recordAssetPublication(id, { state: 'no_change' }, fence);
@@ -594,38 +601,64 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
       for (const path of [...bytes.keys()]) if (isProjectSkillPath(path) || !wiki.wiki.some(item => item.path === path) && !memory.memory.some(item => item.path === path)) bytes.delete(path);
       for (const [path, body] of [...candidate.bytes, ...wiki.bodies, ...memory.bodies]) bytes.set(path, body);
       if (job.manifest) bytes = new Map(job.manifest.files.map(file => [file.path, readFileSync(join(folder, 'candidate-assets', file.path))]));
-      let manifest: ProjectManifest = job.manifest ?? { ...base, created_at: job.created_at, source_commit: job.candidate_commit, parent: job.resolved_against ?? job.base_release,
+      let manifest: ProjectManifest = job.manifest ?? { ...base, created_at: job.created_at, source_commit: job.candidate_commit, parent: job.base_release,
         cli_version: cliVersion, files: [...candidate.files, ...[...bytes].filter(([path]) => !isProjectSkillPath(path)).map(([path, body]) => fileRecord(path, body))],
         wiki: wiki.wiki, memory: memory.memory,
         verification: { kind: affected.length ? 'evolved' : 'knowledge', session_id: id, replay_ids: job.replay_ids, validation_id: null } };
       for (let competition = 0; competition < 2; competition++) {
         const latest = await readProjectHead(client, project);
+        const resolution = job.resolution?.release === latest.head.release_id ? job.resolution : undefined;
         if (latest.head.release_id !== manifest.parent) {
           const theirs = await loadRelease(client, project, latest.head.release_id);
           const theirBytes = new Map<string, Buffer>();
           for (const file of theirs.files) theirBytes.set(file.path, await downloadAsset(client, project, file));
-          saveJob(join(folder, 'base.json'), base); saveJob(join(folder, 'ours.json'), manifest); saveJob(join(folder, 'theirs.json'), theirs);
+          // CAS 再次竞争时，前一次已合入的远端版本才是共同基线。
+          const mergeBase = manifest.parent && manifest.parent !== job.base_release
+            ? await loadRelease(client, project, manifest.parent) : base;
+          const mergeBytes = mergeBase === base ? baseBytes : new Map<string, Buffer>();
+          if (mergeBase !== base) {
+            for (const file of mergeBase.files) {
+              if (isProjectSkillPath(file.path)) mergeBytes.set(file.path, await downloadAsset(client, project, file));
+            }
+          }
+          saveJob(join(folder, 'base.json'), mergeBase); saveJob(join(folder, 'ours.json'), manifest); saveJob(join(folder, 'theirs.json'), theirs);
           for (const [path, body] of bytes) {
             const file = join(folder, 'conflict-assets', path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body);
           }
-          const merged = mergeProjectAssets(base, manifest, theirs, baseBytes, bytes, theirBytes, join(folder, 'merge-' + competition));
+          const merged = mergeProjectAssets(mergeBase, manifest, theirs, mergeBytes, bytes, theirBytes, join(folder, 'merge-' + competition),
+            resolution && skillAssets(root, resolution.commit));
           manifest = { ...merged.manifest, parent: latest.head.release_id }; bytes = merged.bytes;
           const files = manifest.files.filter(file => isProjectSkillPath(file.path));
           const current = skillAssets(root, workflowHead(root));
           const removed = current.files.filter(file => !files.some(item => item.path === file.path)).map(file => file.path);
-          job.candidate_commit = createAssetCommit(root, workflowHead(root), files, bytes, removed, 'chore: 合并 OpenViking 并发项目资产');
-          manifest.source_commit = job.candidate_commit;
+          manifest.source_commit = createAssetCommit(root, workflowHead(root), files, bytes, removed, 'chore: 合并 OpenViking 并发项目资产');
         }
         const changed = [...new Set([...base.files, ...manifest.files].filter(file => isProjectSkillPath(file.path)).map(file => file.path))]
           .filter(path => stableJson(manifest.files.find(file => file.path === path)) !== stableJson(base.files.find(file => file.path === path))).map(path => ({ path }));
-        const targets = evolutionTargets.filter(target => changed.some(file => file.path.startsWith(dirname(target.entry).replaceAll('\\', '/') + '/')));
+        const targets = evolutionTargets.filter(target => affected.includes(target) ||
+          changed.some(file => file.path.startsWith(dirname(target.entry).replaceAll('\\', '/') + '/')));
         if (changed.some(file => !targets.some(target => file.path.startsWith(dirname(target.entry).replaceAll('\\', '/') + '/')))) throw new InputError('OPENVIKING_EVOLUTION_TARGET_MISSING');
         if (snapshot) {
-          const frozenTargets = targets.map(target => frozenScenarioTarget(root, target,
-            join(folder, sha256(target.entry) + '-evolution'), job.scenario_inputs?.[target.entry]));
-          const validation = verifySkillCommit(root, job.candidate_commit!, frozenTargets, snapshot.path);
+          const frozenTargets = targets.map(target => {
+            const outputDir = join(folder, sha256(target.entry) + '-evolution');
+            let input = job.scenario_inputs?.[target.entry];
+            if (input ? 'skipped' in input : !targetSignals.has(target.entry)) {
+              input = freezePolicyScenarios(root, job.local_head, target, outputDir, policyInputs.get(target.scenarios)!, input?.sources);
+              (job.scenario_inputs ??= {})[target.entry] = input;
+              saveJob(path, job);
+            }
+            return frozenScenarioTarget(root, target, outputDir, input);
+          });
+          const validation = verifySkillCommit(root, manifest.source_commit, frozenTargets, snapshot.path);
+          for (const [index, proof] of validation.targets.entries()) {
+            const frozen = job.scenario_inputs![proof.entry];
+            if (proof.runner_sha256 !== policyInputs.get(targets[index].runner) || !('sha256' in frozen) || proof.scenarios_sha256 !== frozen.sha256) {
+              throw new InputError('OPENVIKING_REPLAY_INPUT_CHANGED: ' + proof.entry);
+            }
+          }
           job.validation_id = validation.id; manifest.verification.validation_id = validation.id;
         }
+        job.candidate_commit = manifest.source_commit;
         job.manifest = manifest; job.expected_head = latest.raw.toString('base64');
         writeFileSync(join(folder, 'manifest.bin'), manifestBytes(manifest));
         for (const [name, body] of bytes) {
@@ -633,7 +666,8 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
         }
         saveJob(path, job);
         const localHead = workflowHead(root);
-        if (localHead !== job.local_head && localHead !== job.candidate_commit && !job.replay_ids.some(id => readSkillReplayReceipt(root, id).candidate === localHead)) {
+        if (localHead !== job.local_head && localHead !== job.candidate_commit && localHead !== resolution?.commit &&
+            !job.replay_ids.some(id => readSkillReplayReceipt(root, id).candidate === localHead)) {
           throw new InputError('OPENVIKING_LOCAL_ADVANCED');
         }
         assertManagedClean(root);

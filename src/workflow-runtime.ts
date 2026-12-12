@@ -264,7 +264,9 @@ export class WorkflowStore {
 
   chain(id: string, action: 'insert' | 'replace' | 'skip', step: WorkflowStep, after: string | undefined, change: Mutation) {
     return this.mutate(id, 'chain.' + action, change, { step, after }, session => {
-      if (session.openviking?.phase === 'preparing') throw new InputError('OPENVIKING_ASSETS_NOT_READY');
+      // 仅允许纠正尚未运行的步骤，实际 Skill 留给 sync 在固定提交上校验。
+      const preparing = session.openviking?.phase === 'preparing';
+      if (preparing && (session.runs.length || action !== 'replace')) throw new InputError('OPENVIKING_ASSETS_NOT_READY');
       const current = session.steps.findIndex(item => item.id === step.id);
       if (action === 'insert') {
         if (current >= 0) throw new InputError('Step already exists: ' + step.id);
@@ -281,7 +283,7 @@ export class WorkflowStore {
         if (original.status !== 'pending') throw new InputError('Select a pending step');
         if (action === 'replace') {
           const replacement = { ...original, ...step, decision_ref: step.decision_ref ?? original.decision_ref };
-          this.validateStep(replacement, session.openviking?.skill_commit);
+          this.validateStep(replacement, session.openviking?.skill_commit, preparing);
           if (replacement.decision_ref && session.steps.some(item => item.id !== step.id && item.decision_ref === replacement.decision_ref)) {
             throw new InputError('Decision already exists');
           }

@@ -43,6 +43,32 @@ export function selectMemory(root: string, id: string, operation: 'share' | 'uns
 export function sourceWikiHashes(root: string) {
   return Object.fromEntries(readWikiPages(root, true).map(page => [page.id, sha256(readFileSync(join(root, page.path)))]));
 }
+
+interface WikiApprovalEdge { baseline_sha256: string | null; result_sha256: string }
+interface WikiHistoryEdge extends WikiApprovalEdge { state: 'pending' | 'applying' | 'applied' }
+
+export function checkBaseline(
+  root: string, entry: string, baseline: string | null, approval: WikiApprovalEdge,
+  changes?: readonly WikiHistoryEdge[],
+) {
+  // 无远端条目时允许首次发布；正文相同或直接基于远端时无需查找历史。
+  if (baseline === null || baseline === approval.result_sha256 || baseline === approval.baseline_sha256) return;
+  // 连续本地审批必须经已应用的变更追溯到远端正文，而非 Session 开始时的本机正文。
+  changes ??= listWikiChanges(new Wiki(root), { entry });
+  const pending = [approval.baseline_sha256];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const hash = pending.pop();
+    if (hash === baseline) return;
+    if (hash == null || seen.has(hash)) continue;
+    seen.add(hash);
+    for (const change of changes) {
+      if (change.state === 'applied' && change.result_sha256 === hash) pending.push(change.baseline_sha256);
+    }
+  }
+  throw new InputError('OPENVIKING_PUBLICATION_CONFLICT: ' + entry + '; review the remote Wiki and approve changes from its current baseline');
+}
+
 export function exportWiki(root: string, base?: ProjectManifest, initial?: Record<string, string>, selection?: readonly string[]) {
   const wiki = new Wiki(root);
   const path = join(root, '.agent-memory', 'openviking', 'published-wiki.json');
@@ -57,14 +83,15 @@ export function exportWiki(root: string, base?: ProjectManifest, initial?: Recor
     const bytes = readFileSync(join(root, page.path));
     const content = bytes.toString('utf8');
     const hash = sha256(bytes);
-    const applied = listWikiChanges(wiki, { entry: page.id }).filter(change => change.state === 'applied' && change.after === content).at(-1);
+    const changes = listWikiChanges(wiki, { entry: page.id });
+    const applied = changes.findLast(change => change.state === 'applied' && change.after === content);
     // 首次发布只纳入已审批的条目；本地迁移并不授权上传。
     if (selection && !applied) throw new InputError('OPENVIKING_WIKI_UNAPPROVED: ' + page.id);
     if (!base && !applied) {
       localOnly.push(page.id);
       continue;
     }
-    const original = base?.wiki.find(item => item.entry === page.id);
+    const original = entries.get(page.id);
     const originalFile = base?.files.find(item => item.path === original?.path);
     if (applied && originalFile?.sha256 === hash && original?.approval.id === applied.id) {
       consumed[page.id] = { change_id: applied.id, result_sha256: hash }; continue;
@@ -77,6 +104,7 @@ export function exportWiki(root: string, base?: ProjectManifest, initial?: Recor
       ...(applied.candidate ? { candidate: applied.candidate } : {}), ...(applied.review ? { review: applied.review } : {}) };
     const payload_json = JSON.stringify(payload);
     if (sha256(payload_json) !== applied.id) throw new InputError('OPENVIKING_WIKI_UNAPPROVED');
+    checkBaseline(root, page.id, originalFile?.sha256 ?? null, applied, changes);
     const approval: WikiApproval = { id: applied.id, payload_json };
     entries.set(page.id, { entry: page.id, path: page.path, approval }); bodies.set(page.path, bytes);
     consumed[page.id] = { change_id: applied.id, result_sha256: hash };

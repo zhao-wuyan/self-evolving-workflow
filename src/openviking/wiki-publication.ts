@@ -7,7 +7,7 @@ import { workflowRecord } from '../workflow-skills.js';
 import { OpenVikingClient } from './client.js';
 import { connectionConfig, readProject, replaceJson, validateProject } from './config.js';
 import { digest, downloadAsset, loadRelease, manifestBytes, publishRelease, readProjectHead, releaseIsAncestor, sha256, stableJson } from './assets.js';
-import { acknowledgeKnowledge, exportWiki, fileRecord } from './knowledge.js';
+import { acknowledgeKnowledge, checkBaseline, exportWiki, fileRecord } from './knowledge.js';
 import type { OpenVikingProject, ProjectManifest, WikiApproval } from './types.js';
 
 type SelectedWiki = { entry: string; approval: WikiApproval; before: string | null };
@@ -79,23 +79,6 @@ function approvedEntries(root: string) {
   }).map(page => page.id).sort();
 }
 
-function checkBaseline(root: string, selected: SelectedWiki) {
-  const payload = approvalPayload(selected.approval, selected.entry);
-  if (selected.before === null || selected.before === payload.after) return;
-  // 本地可能连续批准多次更新，沿真实审批链追溯远端基线，不能只比较最后一次 before。
-  const changes = listWikiChanges(new Wiki(root), { entry: selected.entry }).filter(change => change.state === 'applied');
-  const pending: Array<string | null> = [payload.before];
-  const seen = new Set<string | null>();
-  while (pending.length) {
-    const content = pending.pop()!;
-    if (content === selected.before) return;
-    if (seen.has(content)) continue;
-    seen.add(content);
-    for (const change of changes) if (change.after === content) pending.push(change.before);
-  }
-  throw new InputError('OPENVIKING_PUBLICATION_CONFLICT: ' + selected.entry + '; preview after reviewing the remote Wiki');
-}
-
 function candidate(base: ProjectManifest, plan: Preview, approval: string) {
   const wiki = new Map(base.wiki.map(item => [item.entry, item]));
   const files = new Map(base.files.map(item => [item.path, item]));
@@ -136,12 +119,14 @@ export async function previewWikiPublication(root: string, entries: readonly str
     const item = local.wiki.find(item => item.entry === entry)!;
     const original = base.wiki.find(item => item.entry === entry);
     const file = base.files.find(file => file.path === original?.path);
-    const body = local.bodies.get(item.path)!;
-    if (file?.sha256 === sha256(body) && original?.approval.id === item.approval.id) continue;
+    const resultHash = local.consumed[entry].result_sha256;
+    if (file?.sha256 === resultHash && original?.approval.id === item.approval.id) continue;
+    const payload = approvalPayload(item.approval, entry);
+    checkBaseline(root, entry, file?.sha256 ?? null, {
+      baseline_sha256: payload.before === null ? null : sha256(payload.before), result_sha256: resultHash,
+    });
     const before = file ? (await downloadAsset(client, project, file)).toString('utf8') : null;
-    const change = { entry, approval: item.approval, before };
-    checkBaseline(root, change);
-    selected.push(change);
+    selected.push({ entry, approval: item.approval, before });
   }
   if (!selected.length) return { state: 'no_change', base_release: head.release_id, wiki: [], remote_checked: true, local_only_wiki: localOnly };
   const plan: Preview = {
