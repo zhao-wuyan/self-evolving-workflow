@@ -1,4 +1,5 @@
 import { InputError } from '../common.js';
+import { finishCompletedSession } from '../openviking/session-completion.js';
 import type { BoundaryContract, Mutation, SessionGoal, SessionPolicy, WorkflowStep } from '../runtime/session-queries.js';
 import type { WorkflowStore } from '../workflow-runtime.js';
 import { selectOption } from './context.js';
@@ -102,49 +103,19 @@ export async function openSessionWithOpenViking(
 export async function finalizeSessionWithOpenViking(
   root: string,
   store: WorkflowStore,
-  sessionId: string,
-  completion: Record<string, unknown>,
+  completion: ReturnType<WorkflowStore['completeSession']>,
   mutation: Mutation,
   print: (value: unknown) => void,
 ): Promise<void> {
   const { completedExperience } = await import('../openviking/experience-candidates.js');
-  const experience = completedExperience(root, sessionId);
+  const experience = completedExperience(root, completion.session_id);
   const result = experience ? { ...completion, personal_experience: experience } : completion;
-  const completed = store.status(sessionId);
-  if (!completed.openviking) {
-    print(result);
-    return;
-  }
-  if (process.env.EVOLVE_OMP_AGENT_KIND === 'sub') {
+  if (process.env.EVOLVE_OMP_AGENT_KIND === 'sub' && store.status(completion.session_id).openviking?.publication?.state === 'pending') {
     print({ ...result, asset_publication: { state: 'deferred', reason: 'main_session_required',
-      next_action: `/evolve-init openviking finish ${sessionId}` } });
+      next_action: `/evolve-init openviking finish ${completion.session_id}` } });
     return;
   }
-  try {
-    const { finishSession } = await import('../openviking/lifecycle.js');
-    print({
-      ...result,
-      asset_publication: await finishSession(root, store, sessionId, {
-        ...mutation,
-        revision: completed.revision,
-        requestId: undefined,
-      }),
-    });
-  } catch (error) {
-    const { readProject } = await import('../openviking/config.js');
-    const { isUnavailable } = await import('../openviking/client.js');
-    const latest = store.status(sessionId);
-    const fallback = readProject(root)?.failure_policy !== 'fail' && isUnavailable(error);
-    print({
-      ...result,
-      asset_publication: latest.openviking?.publication,
-      orchestration_revision: latest.revision,
-      ...(fallback ? { knowledge_backend: { active: 'local', fallback_reason: 'OPENVIKING_UNAVAILABLE' } } : {}),
-      recovery: [
-        'evolve', 'openviking', 'finish', '--session', sessionId, '--actor', mutation.actor,
-        '--expected-orchestration-revision', String(latest.revision),
-      ],
-    });
-    if (!fallback) process.exitCode = 1;
-  }
+  const { fields, failed } = await finishCompletedSession(store, completion, mutation);
+  print({ ...result, ...fields });
+  if (failed) process.exitCode = 1;
 }

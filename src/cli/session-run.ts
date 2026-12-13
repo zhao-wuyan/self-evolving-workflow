@@ -117,7 +117,7 @@ export async function handleSessionOrRunCommand(
           console.warn('Knowledge closeout queued; worker dispatch failed: ' + (error instanceof Error ? error.message : String(error)));
         }
         const { finalizeSessionWithOpenViking } = await import('./openviking-ops.js');
-        await finalizeSessionWithOpenViking(root, store, id(), completed as Record<string, unknown>, mutation(), print);
+        await finalizeSessionWithOpenViking(root, store, completed, mutation(), print);
         return true;
       }
       return false;

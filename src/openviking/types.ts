@@ -52,5 +52,5 @@ export interface RemoteReadReceipt {
 }
 export interface AssetBinding {
   project_id: string; release_id: string; manifest_sha256: string; phase: 'preparing' | 'ready'; skill_commit?: string;
-  publication?: { state: 'pending' | 'running' | 'no_change' | 'published' | 'failed' | 'conflict'; release_id?: string; error?: string };
+  publication?: { state: 'pending' | 'running' | 'no_change' | 'published' | 'failed' | 'conflict' | 'abandoned'; release_id?: string; error?: string };
 }
