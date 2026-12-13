@@ -1,0 +1,38 @@
+src/cli/openviking-ops.ts
+  h_7f727d5a3fe0e5 2,106,111,113,115,118-120
+src/cli/session-run.ts
+  h_7f727d5a3fe0e5 120
+src/mcp-app-server.ts
+  h_7f727d5a3fe0e5 494
+src/openviking/cli.ts
+  h_7f727d5a3fe0e5 23-24,55,59-63,128,135-138,143-144
+src/openviking/lifecycle.ts
+  h_7f727d5a3fe0e5 12,443,446-447,452-456
+src/openviking/session-completion.ts
+  h_7f727d5a3fe0e5 1-46
+src/openviking/types.ts
+  h_7f727d5a3fe0e5 55
+src/panel/session-service.ts
+  h_7f727d5a3fe0e5 26,238,249-253
+src/workflow-runtime.ts
+  h_7f727d5a3fe0e5 180-200,202,250-253,697-699,702,705
+test/openviking-init.test.mjs
+  h_7f727d5a3fe0e5 52-58
+test/openviking-session-completion.test.mjs
+  h_7f727d5a3fe0e5 1-174
+ui/styles.css
+  h_7f727d5a3fe0e5 986
+ui/views/SessionsView.tsx
+  h_7f727d5a3fe0e5 18-38,363-365,493,503
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "320c75a9bc0d0a8ae0a3027ebc04d6e0bbbd1a36",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
