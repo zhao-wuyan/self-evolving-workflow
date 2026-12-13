@@ -89,12 +89,18 @@ export interface PluginInstallOptions {
   path?: string;
 }
 
+export interface WorkflowUpdateTargets {
+  skills: Array<{ dir: string; signature: string }>;
+  plugins: Array<{ host: PluginHost; pluginDir: string; signature: string }>;
+}
+
 export interface UpdateOptions {
   scope?: InstallScope;
   host?: string;
   skill?: string[];
   force?: boolean;
   plugin?: boolean;
+  targets?: WorkflowUpdateTargets;
 }
 
 export type SkillRecordSource = 'bundle' | 'project_sync';

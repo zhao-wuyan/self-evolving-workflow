@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { InputError } from '../common.js';
-import { workflowHead, workflowPath } from '../workflow-skills.js';
+import { dirname, join } from 'node:path';
+import { InputError, stripBom } from '../common.js';
+import { validateInstallDirectory } from '../install/fs-sync.js';
+import { isProjectSkillEntry, workflowHead, workflowPath, workflowRecord } from '../workflow-skills.js';
 import { sha256, stableJson } from './assets.js';
 import { readPolicy, readProject, replaceJson, validateEvolutionPolicy } from './config.js';
 import { applyAssetCommit, assertCleanIndex, createAssetCommit, gitBytes, gitText } from './git.js';
@@ -10,6 +11,13 @@ import type { EvolutionTarget } from './types.js';
 
 const profilePath = '.evolve/openviking.json';
 export const defaultEvolutionPolicyPath = '.evolve/evolution.json';
+
+export interface EvolutionPolicyFileMigrationPlan {
+  path: string;
+  previous: Buffer;
+  content: { schema_version?: unknown; targets: unknown[]; [key: string]: unknown };
+  updatedTargets: number;
+}
 
 export interface EvolutionPolicyMigrationResult {
   updated: boolean;
@@ -35,25 +43,87 @@ export function rewriteEvolutionPolicySkillRoot(root: string, fromDir: string, t
   if (parsed?.schema_version !== 'evolve-openviking-policy/1.0' || !Array.isArray(parsed.targets) || !parsed.targets.length) {
     return { updated: false, updatedTargets: 0 };
   }
-  const rewriteField = (value: unknown) => (typeof value === 'string' && value.startsWith(fromPrefix)
-    ? toPrefix + value.slice(fromPrefix.length)
-    : value);
+  const { targets, updatedTargets } = rewriteTargetPaths(parsed.targets, value =>
+    typeof value === 'string' && value.startsWith(fromPrefix) ? toPrefix + value.slice(fromPrefix.length) : value);
+  if (!updatedTargets) return { updated: false, path: relPath, updatedTargets: 0 };
+  replaceJson(absPath, raw, { ...parsed, targets });
+  return { updated: true, path: relPath, updatedTargets };
+}
+
+function rewriteTargetPaths(targets: unknown[], rewriteField: (value: unknown, field: 'entry' | 'runner' | 'scenarios') => unknown) {
   let updatedTargets = 0;
-  const targets = parsed.targets.map(item => {
+  const rewritten = targets.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
     const record = item as Record<string, unknown>;
-    const entry = rewriteField(record.entry);
-    const runner = rewriteField(record.runner);
-    const scenarios = rewriteField(record.scenarios);
+    const entry = rewriteField(record.entry, 'entry');
+    const runner = rewriteField(record.runner, 'runner');
+    const scenarios = rewriteField(record.scenarios, 'scenarios');
     if (entry !== record.entry || runner !== record.runner || scenarios !== record.scenarios) {
       updatedTargets++;
       return { ...record, entry, runner, scenarios };
     }
     return item;
   });
-  if (!updatedTargets) return { updated: false, path: relPath, updatedTargets: 0 };
-  replaceJson(absPath, raw, { ...parsed, targets });
-  return { updated: true, path: relPath, updatedTargets };
+  return { targets: rewritten, updatedTargets };
+}
+
+export function readEvolutionPolicyMigrationSource(root: string, policyPath: string, required: boolean, strict: boolean) {
+  const path = workflowPath(policyPath);
+  const abs = join(root, path);
+  validateInstallDirectory(root, dirname(abs), '演进策略');
+  const info = lstatSync(abs, { throwIfNoEntry: false });
+  if (!info && !required) return;
+  if (!info?.isFile()) throw new InputError('OPENVIKING_POLICY_MISSING: ' + path);
+  const previous = readFileSync(abs);
+  let parsed: { schema_version?: unknown; targets?: unknown };
+  try {
+    parsed = JSON.parse(stripBom(previous.toString('utf8')));
+  } catch (error) {
+    if (!strict) return;
+    throw new InputError('OPENVIKING_POLICY_INVALID: ' + path, { cause: error });
+  }
+  if (parsed?.schema_version !== 'evolve-openviking-policy/1.0' || !Array.isArray(parsed.targets)) {
+    if (!strict) return;
+    throw new InputError('OPENVIKING_POLICY_INVALID: ' + path);
+  }
+  const targets = parsed.targets.map((item: unknown) => {
+    const record = workflowRecord(item, 'evolution target');
+    const { entry, runner, scenarios } = record;
+    if (typeof entry !== 'string' || typeof runner !== 'string' || typeof scenarios !== 'string') {
+      throw new InputError('OPENVIKING_POLICY_INVALID: ' + path);
+    }
+    return { ...record, entry: workflowPath(entry), runner: workflowPath(runner), scenarios: workflowPath(scenarios) };
+  });
+  return { path, previous, content: { ...parsed, targets } };
+}
+
+/** Rewrite policy references only for files whose move is in the preview. */
+export function planEvolutionPolicyFileMigration(
+  root: string,
+  { path, previous, content }: NonNullable<ReturnType<typeof readEvolutionPolicyMigrationSource>>,
+  movedFiles: ReadonlyMap<string, string>,
+  strict: boolean,
+): EvolutionPolicyFileMigrationPlan {
+  if (movedFiles.has(path)) throw new InputError('演进策略文件本身位于待迁移目录中，请先将策略文件移到稳定路径：' + path);
+  const entries = new Set<string>();
+  const { targets, updatedTargets } = rewriteTargetPaths(content.targets, (source, field) => {
+    if (typeof source !== 'string') throw new InputError(`OPENVIKING_POLICY_INVALID: ${path} (${field})`);
+    const movedTo = movedFiles.get(source);
+    if (!movedTo && !strict) return source;
+    const destination = movedTo ?? source;
+    const sourceAbs = join(root, source);
+    validateInstallDirectory(root, dirname(sourceAbs), '演进策略引用');
+    if (!lstatSync(sourceAbs, { throwIfNoEntry: false })?.isFile()) {
+      throw new InputError(`OPENVIKING_POLICY_FILE_REQUIRED: ${source} (${field})`);
+    }
+    if (field === 'entry') {
+      if (!isProjectSkillEntry(destination)) throw new InputError('OPENVIKING_POLICY_ENTRY_INVALID: ' + destination);
+      if (entries.has(destination)) throw new InputError('OPENVIKING_POLICY_DUPLICATE_TARGET: ' + destination);
+      entries.add(destination);
+    }
+    return destination;
+  });
+  return { path, previous, content: { ...content, targets }, updatedTargets };
 }
 
 export function requireCommittedPolicyFiles(root: string, paths: string[]) {

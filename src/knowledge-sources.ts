@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { InputError } from './common.js';
 import { MemoryStore, defaultMemoryDbPath } from './memory.js';
 import type { MemoryReader } from './memory-reader.js';
 import { Wiki } from './wiki.js';
 import { readEvolveSessions } from './workflow-runtime.js';
-import { readProject } from './openviking/config.js';
+import { connectionConfigPath, readProject } from './openviking/config.js';
 import { isUnavailable, OpenVikingClient } from './openviking/client.js';
 import { loadRelease, readProjectHead, sha256, validateManifest } from './openviking/assets.js';
 import { cacheRelease } from './openviking/knowledge.js';
@@ -17,9 +17,19 @@ import type { KnowledgeReads } from './knowledge-reads.js';
 import { contentSha256 } from './knowledge-reads.js';
 
 export function knowledgeSourceFingerprint(root: string) {
-  const config = process.env.EVOLVE_OPENVIKING_CONFIG;
-  return contentSha256(JSON.stringify([resolve(root), readProject(root), process.env.AGENT_MEMORY_DB,
-    process.env.EVOLVE_KNOWLEDGE_SNAPSHOT, config, config && existsSync(config) ? readFileSync(config, 'utf8') : undefined]));
+  const project = readProject(root);
+  const frozen = process.env.EVOLVE_KNOWLEDGE_SNAPSHOT;
+  let config = process.env.EVOLVE_OPENVIKING_CONFIG;
+  let connection: string | undefined;
+  if (project && project.enabled !== false && !frozen) {
+    try {
+      config = connectionConfigPath();
+      if (config && statSync(config, { throwIfNoEntry: false })?.isFile()) connection = readFileSync(config, 'utf8');
+    } catch {
+      // The client owns config errors and fallback; the fingerprint never requires a readable connection file.
+    }
+  }
+  return contentSha256(JSON.stringify([resolve(root), project, process.env.AGENT_MEMORY_DB, frozen, config, connection]));
 }
 
 export interface KnowledgeBackend { configured: 'local' | 'openviking'; active: 'local' | 'openviking' | 'cache'; fallback_reason?: string }

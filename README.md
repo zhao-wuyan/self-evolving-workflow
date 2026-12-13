@@ -33,6 +33,7 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 | `/evolve-init` | *（无参）* | 纯本地一键初始化（默认 `.evolve/skills/`，依次引导 `.gitignore`、本机软链接与含无 CLI 守卫的 `AGENTS.md`）。 |
 | | `update [宿主] [--force]` | 预览并确认后更新当前项目已安装的 Skills、Agents 与受管引导（仅限当前项目，自动跳过软链接，不触及用户目录）。 |
 | | `openviking [status]` | 接入 OpenViking 远端项目同步；加 `status` 查看同步与远端版本状态。 |
+| | `openviking finish <Session ID>` | 在主会话确认接手子代理留下的待发布任务。`/evolve-status` 会列出待发布的 Session。 |
 | | `ignore [check\|apply]` | 检查或补齐仓库根 `.gitignore`（忽略 `.evolve/*` 运行产物，放行配置与 Skill / Agent）。 |
 | | `link [apply\|status\|remove] [宿主]` | 建立、查看或移除本机宿主软链接并写入 `.git/info/exclude`，不干扰未装工具的同事。 |
 | | `migrate [旧目录]` | 预览并导入 Maestro Flow 旧版知识到当前项目 Wiki。 |

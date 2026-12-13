@@ -9,10 +9,23 @@ import { runBundledWorkflow } from '../dist/omp/cli-bridge.js';
 import { contentSha256 } from '../dist/knowledge-reads.js';
 import { openKnowledgeSources } from '../dist/knowledge-sources.js';
 import { loadRelease, publishRelease, readProjectHead } from '../dist/openviking/assets.js';
-import { workflowDbPath } from '../dist/workflow-runtime.js';
+import { WorkflowStore, workflowDbPath } from '../dist/workflow-runtime.js';
+import { Wiki } from '../dist/wiki.js';
 import { fixture } from './evolve-workflow-support.mjs';
-import { protocol, projectFixture, seed, releaseFromProject } from './openviking-support.mjs';
+import { approveWiki, completeSample, protocol, projectFixture, seed, releaseFromProject } from './openviking-support.mjs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+
+function withEnv(t, overrides) {
+  const assign = values => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  const previous = Object.fromEntries(Object.keys(overrides).map(name => [name, process.env[name]]));
+  t.after(() => assign(previous));
+  assign(overrides);
+}
 
 const sessions = new Map();
 async function closeHarnesses(root) {
@@ -115,6 +128,26 @@ test('OMP host scopes isolate real IDs, restore active branches, reject stale ex
   await cleared.event('session_start');
   t.after(() => cleared.event('session_shutdown'));
   await assert.rejects(cleared.call('memory_get', { id: 'needle' }), /search results/);
+});
+
+test('OMP restores long-branch reads without loading superseded snapshots or crossing reset boundaries', async t => {
+  const f = fixture('evolve-omp-long-branch-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  f.agent('kb', 'add', 'Portable deployment guidance', '--kind', 'episodic', '--id', 'deployment', '--session', 'seed');
+  const a = harness(f.root, 'long-branch');
+  await a.event('session_start');
+  for (let i = 0; i < 32; i++) await a.call('memory_search', { query: 'deployment' });
+  const history = a.state.entries.slice();
+  const restored = harness(f.root, a.state.session, history);
+  await restored.event('session_start');
+  const lookup = t.mock.method(WorkflowStore.prototype, 'hostKnowledge');
+  const record = await restored.call('memory_get', { id: 'deployment' });
+  assert.equal(record.content, 'Portable deployment guidance');
+  assert.equal(lookup.mock.callCount(), 1);
+  const reset = harness(f.root, a.state.session, [...history, { id: 'reset', type: 'reset_boundary' }]);
+  await reset.event('session_start');
+  await assert.rejects(reset.call('memory_get', { id: 'deployment' }), /search results/);
+  assert.equal(lookup.mock.callCount(), 1);
 });
 
 test('OMP concurrent calls preserve both searches; append failure replays committed evidence without duplicate reads', async t => {
@@ -249,6 +282,46 @@ test('OMP OpenViking release survives head updates and restart; concurrent remot
   } finally { offline.memory.close(); }
   rmSync(join(f.root, '.evolve', 'openviking.json'));
   await assert.rejects(openKnowledgeSources(f.root, options), /OPENVIKING_PROJECT_REQUIRED/);
+});
+
+test('OMP requires reset when the effective default or explicit OpenViking connection changes', async t => {
+  const first = await protocol(t);
+  const a = projectFixture(t, first);
+  approveWiki(new Wiki(a.root), 'entries/deployment', 'First service deployment rule.');
+  await seed(a);
+  const second = await protocol(t);
+  const b = projectFixture(t, second, { id: a.project.project_id });
+  approveWiki(new Wiki(b.root), 'entries/deployment', 'Second service deployment rule.');
+  await seed(b);
+  withEnv(t, { HOME: a.env.HOME, USERPROFILE: a.env.USERPROFILE });
+  delete process.env.EVOLVE_OPENVIKING_CONFIG; // projectFixture restores this override after the test.
+  const defaultPath = '.fixture-home/.openviking/ovcli.conf';
+  const explicitPath = '.agent-memory/explicit-ovcli.conf';
+  const writeConnection = (path, project) => a.write(path, readFileSync(project.env.EVOLVE_OPENVIKING_CONFIG));
+  writeConnection(defaultPath, a);
+  const h = harness(a.root);
+  a.dispose(() => closeHarnesses(a.root));
+  await h.event('session_start');
+  const query = () => h.call('wiki_context', { query: 'deployment' });
+  const expectRule = async service => assert.equal((await query()).constraints[0].body.trim(), `${service} service deployment rule.`);
+  await expectRule('First');
+  writeConnection(defaultPath, b);
+  const count = (await first.inspect()).calls.length;
+  await assert.rejects(query, /evolve_run_binding reset/);
+  assert.equal((await first.inspect()).calls.length, count);
+  await h.call('run_binding', { action: 'reset' });
+  await expectRule('Second');
+
+  writeConnection(explicitPath, a);
+  process.env.EVOLVE_OPENVIKING_CONFIG = join(a.root, explicitPath);
+  await h.call('run_binding', { action: 'reset' });
+  await expectRule('First');
+  writeConnection(defaultPath, a);
+  await expectRule('First');
+  writeConnection(explicitPath, b);
+  await assert.rejects(query, /evolve_run_binding reset/);
+  await h.call('run_binding', { action: 'reset' });
+  await expectRule('Second');
 });
 
 test('OMP cancelled or switched asynchronous calls cannot persist to or append in the new session', async t => {
@@ -623,19 +696,78 @@ test('OMP OpenViking initialization changes Git and publishes only after confirm
   assert.equal(policy.status, 'applied');
   assert.equal(f.git('rev-parse', 'HEAD'), policy.commit);
   assert.equal((await readProjectHead(f.client, project)).head.release_id, head.release_id);
+});
 
-  const remoteBefore = (await server.inspect()).calls.length;
-  f.open('child-closeout', 'sample');
-  const run = f.next('child-closeout');
-  f.evolve('run', 'skill-read', run.run_id, '--session', 'child-closeout');
-  f.finish('child-closeout', run, 'Task done');
-  const beforeComplete = (await server.inspect()).calls.length;
-  assert.ok(beforeComplete > remoteBefore);
+test('OMP main session confirms and resumes deferred OpenViking publication without repeating completion', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  withEnv(t, { HOME: f.env.HOME, USERPROFILE: f.env.USERPROFILE, EVOLVE_MODEL_PROVIDER: 'http',
+    AGENT_MEMORY_LLM_BASE_URL: undefined, AGENT_MEMORY_LLM_MODEL: undefined });
+  f.write('evolution.json', JSON.stringify({ schema_version: 'evolve-openviking-policy/1.0', targets: [] }));
+  f.git('add', 'evolution.json'); f.git('commit', '-qm', '测试: 只同步知识资产');
+  const base = await seed(f);
+  const id = 'child-closeout';
+  const command = `openviking finish ${id}`;
+  f.open(id, 'sample');
+  completeSample(f, id);
+  const page = approveWiki(new Wiki(f.root), 'entries/deferred', 'Approved deferred publication.');
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  let output;
+  let response = 'cancel';
+  let prompts = 0;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = { message, level }; },
+    async confirm(title, body) {
+      prompts++;
+      assert.match(title, /确认接手 OpenViking 发布/);
+      assert.ok(body.includes(id) && body.includes(base.head.release_id) && body.includes(server.url));
+      if (response === 'switch') h.state.session = 'another-host-session';
+      return response !== 'cancel';
+    },
+  } });
+  await h.event('session_start');
   ctx.agent.kind = 'sub';
-  const result = await h.call('workflow', { argv: ['session', 'complete', ...f.fence('child-closeout')] });
-  assert.deepEqual(JSON.parse(result.stdout).asset_publication, { state: 'deferred', reason: 'main_session_required' });
-  assert.equal(f.status('child-closeout').status, 'completed');
-  assert.equal((await server.inspect()).calls.length, beforeComplete);
+  const count = (await server.inspect()).calls.length;
+  const reply = await h.call('workflow', { argv: ['session', 'complete', ...f.fence(id)] });
+  assert.equal(reply.exit_code, 0, reply.stderr);
+  assert.deepEqual(JSON.parse(reply.stdout).asset_publication, { state: 'deferred', reason: 'main_session_required',
+    next_action: `/evolve-init ${command}` });
+  assert.equal(f.status(id).openviking.publication.state, 'pending');
+  await h.commands['evolve-init'].handler(command, ctx);
+  assert.equal(prompts, 0);
+  assert.equal((await server.inspect()).calls.length, count);
+
+  ctx.agent.kind = 'main';
+  await assert.rejects(h.call('workflow', { argv: ['openviking', 'finish', ...f.fence(id)] }), /may only manage OpenViking policy/);
+  assert.throws(() => f.open('blocked-while-pending', 'sample'), /OPENVIKING_ACTIVE_SESSION/);
+  await h.commands['evolve-status'].handler('', ctx);
+  assert.ok(output.message.includes(`/evolve-init ${command}`));
+  const beforeConfirm = (await server.inspect()).calls.length;
+  await h.commands['evolve-init'].handler(command, ctx);
+  assert.match(output.message, /取消/);
+  response = 'switch';
+  const original = h.state.session;
+  await h.commands['evolve-init'].handler(command, ctx);
+  assert.equal(output.level, 'error');
+  assert.match(output.message, /已变更/);
+  h.state.session = original;
+  assert.equal((await server.inspect()).calls.length, beforeConfirm);
+  assert.equal(f.status(id).openviking.publication.state, 'pending');
+
+  response = 'approve';
+  await h.commands['evolve-init'].handler(command, ctx);
+  assert.equal(output.level, 'info', output.message);
+  const publication = f.status(id).openviking.publication;
+  assert.equal(publication.state, 'published');
+  const release = await loadRelease(f.client, f.project, publication.release_id);
+  assert.equal(release.wiki.find(entry => entry.entry === page.entry)?.approval.id, page.id);
+  const beforeRepeat = (await server.inspect()).calls.length;
+  await h.commands['evolve-init'].handler(command, ctx);
+  assert.match(output.message, /已发布/);
+  assert.equal(prompts, 3);
+  assert.equal((await server.inspect()).calls.length, beforeRepeat);
+  assert.equal(f.open('after-handoff', 'sample').openviking.release_id, publication.release_id);
 });
 
 test('OMP ignore migrates old directory rules without exposing runtime data', async t => {
@@ -1069,6 +1201,40 @@ test('OMP /evolve-init update previews project changes, warns on dirty trees, co
   assert.equal(f.git('status', '--porcelain', '--', '.agents'), '');
 });
 
+test('OMP update agy,omp and all modify only previewed installed hosts and reject changed targets', async t => {
+  const f = fixture('evolve-omp-update-scope-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  const file = join(f.root, '.agents/skills/ew-orchestrate/SKILL.md');
+  const original = readFileSync(file, 'utf8');
+  const h = harness(f.root);
+  let output;
+  let editDuringConfirmation = false;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = { message, level }; },
+    async confirm(_title, body) {
+      assert.match(body, /\.agents\/skills\//);
+      assert.doesNotMatch(body, /\.omp\/|\.codex\/|\.claude\/|\.evolve\/skills\//);
+      if (editDuringConfirmation) writeFileSync(file, original + '\n<!-- edited during preview -->\n');
+      return true;
+    },
+  } });
+  for (const hosts of ['agy,omp', 'all']) {
+    writeFileSync(file, original + '\n<!-- stale installation -->\n');
+    await h.commands['evolve-init'].handler(`update ${hosts}`, ctx);
+    assert.equal(output.level, 'info', output.message);
+    assert.equal(readFileSync(file, 'utf8'), original);
+    for (const dir of ['.omp/skills', '.omp/agents', '.codex/skills', '.claude/skills', '.evolve/skills']) {
+      assert.equal(existsSync(join(f.root, dir)), false, dir);
+    }
+  }
+  writeFileSync(file, original + '\n<!-- stale installation -->\n');
+  editDuringConfirmation = true;
+  await h.commands['evolve-init'].handler('update agy,omp', ctx);
+  assert.equal(output.level, 'error', output.message);
+  assert.match(readFileSync(file, 'utf8'), /edited during preview/);
+  assert.equal(existsSync(join(f.root, '.omp/skills')), false);
+});
+
 test('OMP /evolve-init offers reuse or directory switch when an existing skills root is present', async t => {
   const f = fixture('evolve-omp-init-switch-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
@@ -1086,6 +1252,15 @@ test('OMP /evolve-init offers reuse or directory switch when an existing skills 
   f.git('add', '.agents/skills', '.agents/agents');
   f.git('commit', '-qm', '提交旧版 .agents/skills');
   const headBefore = f.git('rev-parse', 'HEAD');
+  const editedAgent = '.agents/agents/workflow-executor.md';
+  const editedAgentBody = readFileSync(join(f.root, editedAgent), 'utf8') + '\n# Uncommitted Agent customization\n';
+  f.write(editedAgent, editedAgentBody);
+  const unownedAgent = '.agents/agents/workflow-analyzer.md';
+  const oldManifestPath = join(f.root, '.evolve/install-manifest.json');
+  const oldManifest = JSON.parse(readFileSync(oldManifestPath, 'utf8'));
+  delete oldManifest.targets[join(f.root, '.agents/skills')].agents['workflow-analyzer'];
+  writeFileSync(oldManifestPath, JSON.stringify(oldManifest));
+  const unownedAgentBody = readFileSync(join(f.root, unownedAgent), 'utf8');
 
   const h = harness(f.root);
   const { handler: initHandler } = h.commands['evolve-init'];
@@ -1115,6 +1290,10 @@ test('OMP /evolve-init offers reuse or directory switch when an existing skills 
   assert.match(output, /Skills 目录：\.agents\/skills\//);
   assert.equal(existsSync(join(f.root, '.evolve/skills')), false);
   assert.equal(existsSync(join(f.root, '.agents/skills/ew-orchestrate/SKILL.md')), true);
+  // “复用”会补录随包 Agent，重新移除所有权记录后再测试目录切换。
+  const reusedManifest = JSON.parse(readFileSync(oldManifestPath, 'utf8'));
+  delete reusedManifest.targets[join(f.root, '.agents/skills')].agents['workflow-analyzer'];
+  writeFileSync(oldManifestPath, JSON.stringify(reusedManifest));
 
   // 2. 重新运行并选择“切换到 .evolve/skills/”：保留本地定制、清理旧随包文件、保留自定义文件，且不自动提交 Git。
   confirmBodies = [];
@@ -1132,8 +1311,10 @@ test('OMP /evolve-init offers reuse or directory switch when an existing skills 
   assert.equal(existsSync(join(f.root, '.evolve/skills/ew-orchestrate/SKILL.md')), true);
   assert.equal(existsSync(join(f.root, '.evolve/agents/workflow-executor.md')), true);
   assert.equal(existsSync(join(f.root, '.agents/skills/ew-knowledge')), false);
-  assert.equal(existsSync(join(f.root, '.agents/skills/team-swarm')), false);
-  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-executor.md')), false);
+  assert.equal(existsSync(join(f.root, '.agents/skills/team-swarm/SKILL.md')), true);
+  assert.equal(readFileSync(join(f.root, editedAgent), 'utf8'), editedAgentBody);
+  assert.equal(readFileSync(join(f.root, unownedAgent), 'utf8'), unownedAgentBody);
+  assert.equal(existsSync(join(f.root, '.agents/agents/workflow-reviewer.md')), false);
   assert.equal(existsSync(join(f.root, '.agents/skills/my-custom-skill/SKILL.md')), true);
   assert.equal(existsSync(join(f.root, '.agents/agents/my-custom-agent.md')), true);
 
@@ -1163,17 +1344,18 @@ test('OMP /evolve-init openviking supports switching from untracked skills root 
     else process.env.EVOLVE_EXPERIENCE_CONFIG = previousExperienceConfig;
   });
 
-  // 1. 未提交到 Git 的 .agents/skills 可在 /evolve-init openviking 中直接切换到 .evolve/skills/。
+  // 1. 未提交的随包 Skills 可直接切换；远端初始化失败时保留旧 Agent，恢复后可重试。
   const f1 = projectFixture(t, server, { profile: false });
   process.env.EVOLVE_EXPERIENCE_CONFIG = join(f1.root, '.agent-memory', 'experience-switch-untracked.json');
   const h1 = harness(f1.root);
   f1.dispose(() => closeHarnesses(f1.root));
   f1.evolve('skill', 'install', 'ew-knowledge', '--host', 'agy', '--yes');
   let output1 = '';
+  let level1;
   const ctx1 = Object.assign(h1.ctx, { hasUI: true, ui: {
-    notify(message, level) { assert.equal(level, 'info', message); output1 = message; },
+    notify(message, level) { level1 = level; output1 = message; },
     async select(title, options) {
-      if (title.includes('检测到已有 Skills 目录')) return options.find(item => item.includes('切换到 .evolve/skills/'));
+      if (title.includes('检测到已有 Skills 目录')) return options.find(item => item.includes('切换到 .evolve/skills/')) ?? options[0];
       if (title.includes('软链接')) return options[0];
       return options[0];
     },
@@ -1182,7 +1364,19 @@ test('OMP /evolve-init openviking supports switching from untracked skills root 
       return true;
     },
   } });
+  const originalAgent = join(f1.root, '.agents/agents/workflow-executor.md');
+  const originalAgentBody = readFileSync(originalAgent, 'utf8');
+  const headBefore1 = f1.git('rev-parse', 'HEAD');
+  await server.update({ unavailable: true });
   await h1.commands['evolve-init'].handler('openviking', ctx1);
+  assert.equal(level1, 'error', output1);
+  assert.match(output1, /HTTP 503/);
+  assert.equal(f1.git('rev-parse', 'HEAD'), headBefore1);
+  assert.equal(readFileSync(originalAgent, 'utf8'), originalAgentBody);
+  assert.equal(existsSync(join(f1.root, '.evolve/openviking.json')), false);
+  await server.update({ unavailable: false });
+  await h1.commands['evolve-init'].handler('openviking', ctx1);
+  assert.equal(level1, 'info', output1);
   assert.match(output1, /项目初始化完成/);
   assert.match(output1, /Skills 目录：\.evolve\/skills\//);
   assert.equal(existsSync(join(f1.root, '.agents/skills')), false);
@@ -1215,6 +1409,14 @@ test('OMP /evolve-init openviking supports switching from untracked skills root 
 test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init openviking skills syncs migrated baseline', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { minimalSkills: true });
+  const policyPath = f.project.evolution_policy;
+  const originalPolicy = JSON.parse(readFileSync(join(f.root, policyPath), 'utf8'));
+  const scenarios = readFileSync(join(f.root, originalPolicy.targets[0].scenarios), 'utf8');
+  f.write('skills/scenarios.json', scenarios);
+  originalPolicy.targets[0].scenarios = 'skills/scenarios.json';
+  f.write(policyPath, JSON.stringify(originalPolicy));
+  f.git('add', policyPath, 'skills/scenarios.json');
+  f.git('commit', '-qm', '测试: 在技能根中配置场景文件');
   const base = await seed(f);
   f.write('.agent-memory/openviking/materialized.json', JSON.stringify({
     release_id: base.head.release_id,
@@ -1227,6 +1429,7 @@ test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init
   let lastLevel = 'info';
   let confirmBodies = [];
   let confirmAnswer = true;
+  let changePolicyDuringConfirmation = true;
   const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
     notify(message, level) { output = message; lastLevel = level; },
     async select(title, options) {
@@ -1236,11 +1439,20 @@ test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init
     },
     async confirm(_title, body) {
       confirmBodies.push(body);
+      if (changePolicyDuringConfirmation) f.write(policyPath, JSON.stringify(originalPolicy, null, 2));
       return confirmAnswer;
     },
   } });
 
-  // 1. /evolve-init 从 skills/ 切到 .evolve/skills/：自动改写 evolution.json 并提示运行 /evolve-init openviking skills。
+  await h.commands['evolve-init'].handler('', ctx);
+  assert.equal(lastLevel, 'error', output);
+  assert.match(output, /迁移计划在确认后已变化/);
+  assert.equal(readFileSync(join(f.root, 'skills/scenarios.json'), 'utf8'), scenarios);
+  assert.equal(existsSync(join(f.root, '.evolve/skills')), false);
+  changePolicyDuringConfirmation = false;
+  confirmBodies = [];
+
+  // 1. /evolve-init 从 skills/ 切到 .evolve/skills/：自动改写实际搬迁的引用。
   await h.commands['evolve-init'].handler('', ctx);
   assert.equal(lastLevel, 'info', output);
   assert.match(confirmBodies[0], /\/evolve-init openviking skills/);
@@ -1249,8 +1461,13 @@ test('OMP /evolve-init directory switch rewrites evolution.json and /evolve-init
   const policyAfterSwitch = JSON.parse(readFileSync(join(f.root, f.project.evolution_policy), 'utf8'));
   assert.equal(policyAfterSwitch.targets[0].entry, '.evolve/skills/sample/SKILL.md');
 
-  // 将自定义 sample 包也搬到 .evolve/skills/ 并提交全部变更（模拟用户按提示完成提交）。
-  f.git('mv', 'skills/sample', '.evolve/skills/sample');
+  assert.equal(existsSync(join(f.root, 'skills/sample/SKILL.md')), false);
+  assert.equal(existsSync(join(f.root, '.evolve/skills/sample/SKILL.md')), true);
+  assert.equal(policyAfterSwitch.targets[0].runner, 'tools/replay.mjs');
+  assert.equal(policyAfterSwitch.targets[0].scenarios, '.evolve/skills/scenarios.json');
+  assert.equal(readFileSync(join(f.root, '.evolve/skills/scenarios.json'), 'utf8'), scenarios);
+  assert.equal(existsSync(join(f.root, 'skills/scenarios.json')), false);
+  // 只需提交插件实际完成的迁移，不手动搬任何包。
   f.git('add', '-A');
   f.git('commit', '-qm', 'chore: 完成 skills/ 到 .evolve/skills/ 目录迁移');
 

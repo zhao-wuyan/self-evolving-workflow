@@ -116,7 +116,8 @@ export async function finalizeSessionWithOpenViking(
     return;
   }
   if (process.env.EVOLVE_OMP_AGENT_KIND === 'sub') {
-    print({ ...result, asset_publication: { state: 'deferred', reason: 'main_session_required' } });
+    print({ ...result, asset_publication: { state: 'deferred', reason: 'main_session_required',
+      next_action: `/evolve-init openviking finish ${sessionId}` } });
     return;
   }
   try {

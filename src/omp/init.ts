@@ -1,9 +1,9 @@
 import {
   cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  realpathSync, rmdirSync, rmSync,
+  realpathSync, rmdirSync, rmSync, type Dirent,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { InputError, RM_RETRY_OPTIONS, evolveDir, writeJsonAtomic } from '../common.js';
+import { dirname, join, resolve, sep } from 'node:path';
+import { InputError, RM_RETRY_OPTIONS, evolveDir, sha256Hex, writeJsonAtomic } from '../common.js';
 import { normalizeExistingPathForCompare, normalizePathForCompare as normalizePathKey } from '../install/link-git.js';
 import type { OmpCommandContext, OmpExtensionApi } from './contract.js';
 import {
@@ -14,9 +14,14 @@ import { handleOmpMigration } from './migrate.js';
 import { handleOmpOpenViking } from './openviking.js';
 import { handleOmpUpdate, updateCompletions } from './update.js';
 import { gitText } from '../openviking/git.js';
-import { readProject } from '../openviking/config.js';
+import { readProject, replaceJson } from '../openviking/config.js';
 import { inspectInitSkillRoots, type OpenVikingSkillTarget } from '../openviking/lifecycle.js';
-import { rewriteEvolutionPolicySkillRoot } from '../openviking/policy.js';
+import {
+  defaultEvolutionPolicyPath, planEvolutionPolicyFileMigration, readEvolutionPolicyMigrationSource, type EvolutionPolicyFileMigrationPlan,
+} from '../openviking/policy.js';
+import { directorySha256, normalizeTextBytesForHash, readManifest, validateInstallDirectory } from '../install/fs-sync.js';
+import { agentFileExtension } from '../install/agents.js';
+import { manifestPath, source as bundledSkillsDir } from '../install/targets.js';
 import { manageEvolveIgnore } from '../install/ignore.js';
 import {
   installSkills, installStatus, projectInstructionPlan, provisionProjectInstructions,
@@ -27,10 +32,10 @@ import {
   type LinkHost,
 } from '../install/links.js';
 import { manageSkillLinkHooks } from '../install/link-hooks.js';
-import { workflowHead } from '../workflow-skills.js';
+import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init';
-const usage = `/${commandName} [update [宿主] [--force] | openviking [status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+const usage = `/${commandName} [update [宿主] [--force] | openviking [init|skills|finish|status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
 
 const topCompletions = [
   { value: 'update', label: 'update [宿主] [--force]', description: '预览并更新当前项目已安装的 Skills、Agents 与受管引导' },
@@ -44,6 +49,7 @@ const topCompletions = [
 const openvikingCompletions = [
   { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步（默认）' },
   { value: 'openviking skills', label: 'skills [--force]', description: '预览并同步本地 Skills 基线（目录迁移/升级）到远端 OpenViking' },
+  { value: 'openviking finish', label: 'finish <Session ID>', description: '确认接手已完成 Session 的待发布任务' },
   { value: 'openviking status', label: 'status', description: '查看 OpenViking 连接与远端资产状态' },
 ] as const;
 
@@ -76,13 +82,34 @@ export interface SelectedSkillTarget {
   previousDir?: string;
 }
 
+interface SkillDirMigrationEntry {
+  name: string;
+  source: string;
+  destination: string;
+  kind: 'skill' | 'custom-skill' | 'asset';
+  sourceSha256: string;
+}
+
+export interface SkillDirMigrationPlan {
+  root: string;
+  fromDir: string;
+  toDir: string;
+  toAgentsDir?: string;
+  options: { openViking?: boolean; policyPath?: string };
+  moved: SkillDirMigrationEntry[];
+  retained: string[];
+  removedAgents: Array<{ name: string; path: string; sha256: string }>;
+  oldDirTracked: boolean;
+  requiresCommit: boolean;
+  policy?: EvolutionPolicyFileMigrationPlan;
+  snapshot: string;
+}
+
 export interface SkillDirMigrationResult {
   fromDir: string;
   toDir: string;
   movedSkills: string[];
-  removedRetiredSkills: string[];
   removedAgents: string[];
-  removedEmptyDirs: string[];
   oldDirTracked: boolean;
   updatedPolicy?: { path: string; updatedTargets: number };
 }
@@ -93,7 +120,7 @@ export interface LocalInitPostStepResult {
   instructionsStatus?: string;
 }
 
-function moveDirectory(src: string, dest: string): void {
+function moveMigrationEntry(src: string, dest: string): void {
   mkdirSync(dirname(dest), { recursive: true });
   try {
     renameWithRetry(src, dest);
@@ -104,13 +131,10 @@ function moveDirectory(src: string, dest: string): void {
   }
 }
 
-function removeIfEmptyRegularDir(dir: string, protectedKeys: ReadonlySet<string>): boolean {
-  if (protectedKeys.has(normalizePathKey(dir))) return false;
+function removeIfEmptyRegularDir(dir: string, protectedKeys: ReadonlySet<string>): void {
+  if (protectedKeys.has(normalizePathKey(dir))) return;
   const info = lstatSync(dir, { throwIfNoEntry: false });
-  if (!info || info.isSymbolicLink() || !info.isDirectory()) return false;
-  if (readdirSync(dir).length > 0) return false;
-  rmdirSync(dir);
-  return true;
+  if (info?.isDirectory() && !readdirSync(dir).length) rmdirSync(dir);
 }
 
 function removeManifestTarget(manifestFile: string, oldSkillsAbs: string): void {
@@ -134,22 +158,6 @@ function removeManifestTarget(manifestFile: string, oldSkillsAbs: string): void 
   writeJsonAtomic(manifestFile, parsed);
 }
 
-export function hasTrackedEvolveSkills(root: string, skillsDir: string): boolean {
-  const rel = skillsDir.replace(/\/+$/, '');
-  const shipped = new Set(shippedSkillNames());
-  try {
-    const out = gitText(root, ['ls-files', '--', `${rel}/`]);
-    if (!out) return false;
-    return out.split(/\r?\n/).some(file => {
-      if (!file.startsWith(`${rel}/`)) return false;
-      const pkg = file.slice(rel.length + 1).split('/')[0];
-      return Boolean(pkg && shipped.has(pkg));
-    });
-  } catch {
-    return false;
-  }
-}
-
 function hostForSkillsRel(rel: string): LinkHost | undefined {
   const normalized = rel.replace(/\/+$/, '');
   for (const [host, cfg] of Object.entries(linkHostTargets) as Array<[LinkHost, { skills: string; agents?: string }]>) {
@@ -158,124 +166,169 @@ function hostForSkillsRel(rel: string): LinkHost | undefined {
   return undefined;
 }
 
-export function migrateSkillDirectory(
+export function planSkillDirectoryMigration(
   root: string,
   fromDir: string,
   toDir: string,
   toAgentsDir?: string,
-): SkillDirMigrationResult {
-  const fromRel = fromDir.replace(/\/+$/, '');
-  const toRel = toDir.replace(/\/+$/, '');
+  options: { openViking?: boolean; policyPath?: string } = {},
+): SkillDirMigrationPlan {
+  const fromRel = workflowPath(fromDir.replaceAll('\\', '/').replace(/\/+$/, ''));
+  const toRel = workflowPath(toDir.replaceAll('\\', '/').replace(/\/+$/, ''));
   const fromSkillsAbs = resolve(root, fromRel);
   const toSkillsAbs = resolve(root, toRel);
-  const oldDirTracked = hasTrackedEvolveSkills(root, fromDir);
-
-  if (normalizePathKey(fromSkillsAbs) === normalizePathKey(toSkillsAbs)) {
-    return {
-      fromDir, toDir, movedSkills: [], removedRetiredSkills: [],
-      removedAgents: [], removedEmptyDirs: [], oldDirTracked,
-    };
+  const fromKey = normalizePathKey(fromSkillsAbs);
+  const toKey = normalizePathKey(toSkillsAbs);
+  if (fromKey === toKey || fromKey.startsWith(toKey + sep) || toKey.startsWith(fromKey + sep)) {
+    throw new InputError('Skills 迁移源目录与目标目录必须不同且不能互相嵌套。');
   }
-
+  const project = readProject(root);
+  const openViking = Boolean(options.openViking || project);
+  const oldDirTracked = Boolean(gitText(root, ['ls-files', '-z', '--', `:(literal)${fromRel}/`]));
   const fromInfo = lstatSync(fromSkillsAbs, { throwIfNoEntry: false });
-  if (fromInfo?.isSymbolicLink()) {
-    throw new InputError(`原目录 ${fromDir} 是软链接，无法直接迁移。`);
-  }
+  if (fromInfo?.isSymbolicLink() || fromInfo && !fromInfo.isDirectory()) throw new InputError(`原目录 ${fromDir} 不是普通目录，无法迁移。`);
   const toInfo = lstatSync(toSkillsAbs, { throwIfNoEntry: false });
   const toHost = hostForSkillsRel(toRel);
   if (toInfo?.isSymbolicLink() || (toHost && hasManagedLinksInHost(root, toHost))) {
     throw new InputError(`目标目录 ${toDir} 当前是软链接，请先运行 /evolve-init link remove 清理后再切换目录。`);
   }
-  const toAgentsAbs = toAgentsDir ? resolve(root, toAgentsDir.replace(/\/+$/, '')) : undefined;
-  if (toAgentsAbs && lstatSync(toAgentsAbs, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new InputError(`目标 Agents 目录 ${toAgentsDir} 当前是软链接，请先运行 /evolve-init link remove 清理后再切换目录。`);
+  if (toInfo && !toInfo.isDirectory()) throw new InputError(`目标路径 ${toDir} 不是目录。`);
+  validateInstallDirectory(root, fromSkillsAbs, '原 Skills');
+  validateInstallDirectory(root, toSkillsAbs, '目标 Skills');
+  const toAgentsAbs = toAgentsDir ? resolve(root, toAgentsDir.replace(/[\\/]+$/, '')) : undefined;
+  if (toAgentsAbs) {
+    validateInstallDirectory(root, toAgentsAbs, '目标 Agents');
+    const agentInfo = lstatSync(toAgentsAbs, { throwIfNoEntry: false });
+    if (agentInfo?.isSymbolicLink() || agentInfo && !agentInfo.isDirectory()) {
+      throw new InputError(`目标 Agents 目录 ${toAgentsDir} 当前不是普通目录。`);
+    }
   }
-
   const status = installStatus(root, { scope: 'project' });
-  const matchedTarget = status.targets.find(item => normalizePathKey(item.skills_dir) === normalizePathKey(fromSkillsAbs));
-
-  const skillsToMove: string[] = [];
-  const retiredToRemove: string[] = [];
-  if (matchedTarget) {
-    for (const skill of matchedTarget.skills) {
-      if (!skill.on_disk) continue;
-      if (skill.status === 'retired') retiredToRemove.push(skill.name);
-      else skillsToMove.push(skill.name);
-    }
-  } else if (fromInfo?.isDirectory()) {
-    for (const name of shippedSkillNames()) {
-      if (existsSync(join(fromSkillsAbs, name, 'SKILL.md'))) skillsToMove.push(name);
+  const matchedTarget = status.targets.find(item => normalizePathKey(item.skills_dir) === fromKey);
+  const shipped = new Set(shippedSkillNames());
+  const moved: SkillDirMigrationEntry[] = [];
+  const retained: string[] = [];
+  const children = fromInfo?.isDirectory()
+    ? readdirSync(fromSkillsAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    : [];
+  const boundPolicyPath = options.policyPath ?? project?.evolution_policy;
+  const policySource = readEvolutionPolicyMigrationSource(root, boundPolicyPath ?? defaultEvolutionPolicyPath, boundPolicyPath !== undefined, openViking);
+  const referencedChildren = new Set<string>();
+  const policyReferences = new Set<string>(policySource?.path ? [policySource.path] : []);
+  for (const { entry, runner, scenarios } of policySource?.content.targets ?? []) {
+    for (const path of [entry, runner, scenarios]) {
+      policyReferences.add(path);
+      if (path.startsWith(fromRel + '/')) referencedChildren.add(path.slice(fromRel.length + 1).split('/', 1)[0]);
     }
   }
-
-  for (const name of skillsToMove) {
-    const dest = join(toSkillsAbs, name);
-    if (lstatSync(dest, { throwIfNoEntry: false })) {
+  const movedFiles = new Map<string, string>();
+  const collectFiles = (path: string, info: Dirent, suffix: string) => {
+    if (info.isDirectory()) {
+      for (const child of readdirSync(path, { withFileTypes: true })) collectFiles(join(path, child.name), child, `${suffix}/${child.name}`);
+    } else if (info.isFile()) {
+      const from = `${fromRel}/${suffix}`;
+      if (policyReferences.has(from)) movedFiles.set(from, `${toRel}/${suffix}`);
+    } else {
+      throw new InputError(`迁移清单只支持普通文件和目录：${path}`);
+    }
+  };
+  for (const child of children) {
+    const name = child.name;
+    const source = join(fromSkillsAbs, name);
+    const destination = join(toSkillsAbs, name);
+    const bundled = shipped.has(name);
+    const packageDir = child.isDirectory() && lstatSync(join(source, 'SKILL.md'), { throwIfNoEntry: false })?.isFile();
+    if (bundled && !packageDir) throw new InputError(`旧 Skills 包 ${fromRel}/${name} 不是可迁移的普通目录。`);
+    if (!bundled && !openViking && !referencedChildren.has(name)) {
+      retained.push(name);
+      continue;
+    }
+    if (lstatSync(destination, { throwIfNoEntry: false })) {
       throw new InputError(`目标目录 ${toDir} 已存在 ${name}，为避免覆盖本地文件已中止目录切换。`);
     }
+    collectFiles(source, child, name);
+    moved.push({ name, source, destination, kind: bundled ? 'skill' : packageDir ? 'custom-skill' : 'asset',
+      sourceSha256: child.isDirectory() ? directorySha256(source) : sha256Hex(readFileSync(source)) });
   }
 
-  const movedSkills: string[] = [];
-  for (const name of skillsToMove) {
-    const src = join(fromSkillsAbs, name);
-    const dest = join(toSkillsAbs, name);
-    moveDirectory(src, dest);
-    movedSkills.push(name);
-  }
-
-  const removedRetiredSkills: string[] = [];
-  for (const name of retiredToRemove) {
-    const src = join(fromSkillsAbs, name);
-    if (lstatSync(src, { throwIfNoEntry: false })) {
-      rmSync(src, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
-      removedRetiredSkills.push(name);
-    }
-  }
-
-  const removedAgents: string[] = [];
-  const oldAgentsAbs = matchedTarget ? resolve(matchedTarget.agents_dir) : undefined;
-  const shouldCleanOldAgents = Boolean(
-    matchedTarget
-    && oldAgentsAbs
-    && (!toAgentsAbs || normalizePathKey(oldAgentsAbs) !== normalizePathKey(toAgentsAbs))
-    && !lstatSync(oldAgentsAbs, { throwIfNoEntry: false })?.isSymbolicLink(),
-  );
-  if (matchedTarget && oldAgentsAbs && shouldCleanOldAgents) {
-    const ext = matchedTarget.host === 'codex' ? '.toml' : '.md';
+  const removedAgents: SkillDirMigrationPlan['removedAgents'] = [];
+  if (matchedTarget) {
+    const oldAgentsAbs = matchedTarget.agents_dir;
+    const agentsKey = normalizePathKey(oldAgentsAbs);
+    const shared = status.targets.some(target => normalizePathKey(target.agents_dir) === agentsKey && normalizePathKey(target.skills_dir) !== fromKey);
+    const canClean = !shared && (!toAgentsAbs || agentsKey !== normalizePathKey(toAgentsAbs)) &&
+      lstatSync(oldAgentsAbs, { throwIfNoEntry: false })?.isDirectory();
+    const record = readManifest(status.manifest_path).targets[resolve(matchedTarget.skills_dir)];
+    const ext = agentFileExtension(record?.agents_host ?? matchedTarget.host);
+    if (canClean) validateInstallDirectory(root, oldAgentsAbs, '原 Agents');
     for (const agent of matchedTarget.agents) {
       if (!agent.on_disk) continue;
-      const file = join(oldAgentsAbs, `${agent.name}${ext}`);
-      const fileInfo = lstatSync(file, { throwIfNoEntry: false });
-      if (fileInfo && !fileInfo.isSymbolicLink() && fileInfo.isFile()) {
-        rmSync(file, { force: true, ...RM_RETRY_OPTIONS });
-        removedAgents.push(agent.name);
+      if (canClean && agent.tracked_in_manifest && agent.status === 'up_to_date') {
+        const path = join(oldAgentsAbs, `${agent.name}${ext}`);
+        if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+          const bytes = readFileSync(path);
+          if (sha256Hex(normalizeTextBytesForHash(bytes)) === agent.bundle_sha256) {
+            removedAgents.push({ name: agent.name, path, sha256: sha256Hex(bytes) });
+            continue;
+          }
+        }
       }
+      retained.push(`agent:${agent.name}`);
     }
   }
+  const policy = policySource && planEvolutionPolicyFileMigration(root, policySource, movedFiles, openViking);
+  const requiresCommit = Boolean(options.openViking && !project && moved.some(entry =>
+    entry.kind !== 'skill' || entry.sourceSha256 !== directorySha256(join(bundledSkillsDir, entry.name))));
+  const snapshot = JSON.stringify({ project, moved, retained, removedAgents, oldDirTracked, requiresCommit,
+    policy: policy ? [policy.path, sha256Hex(policy.previous)] : null });
+  return { root, fromDir, toDir, toAgentsDir, options, moved, retained, removedAgents, oldDirTracked, requiresCommit, policy, snapshot };
+}
 
+export function skillDirectoryMigrationPreviewLines(plan: SkillDirMigrationPlan): string[] {
+  const lines = [
+    `将迁移随包 Skills：${plan.moved.filter(item => item.kind === 'skill').map(item => item.name).join('、') || '无'}`,
+    ...(plan.moved.some(item => item.kind === 'custom-skill') ? [`将迁移自定义 Skills：${plan.moved.filter(item => item.kind === 'custom-skill').map(item => item.name).join('、')}`] : []),
+    ...(plan.moved.some(item => item.kind === 'asset') ? [`将迁移 Skills 目录中的配套文件：${plan.moved.filter(item => item.kind === 'asset').map(item => item.name).join('、')}`] : []),
+    ...(plan.retained.length ? [`保留原件：${plan.retained.join('、')}`] : []),
+    ...(plan.removedAgents.length ? [`将清理确认与随包内容完全相同的旧 Agents：${plan.removedAgents.map(item => item.name).join('、')}`] : []),
+    ...(plan.oldDirTracked ? ['旧目录包含已提交到 Git 的文件。'] : []),
+    ...(plan.requiresCommit ? ['包含自定义或已修改 Skills：首次接入 OpenViking 前须先完成本地目录切换并提交 Git 变更。'] : []),
+    ...(plan.policy?.updatedTargets ? [`将改写 ${plan.policy.path} 中 ${plan.policy.updatedTargets} 个确实随包迁移的演进目标。`] : []),
+  ];
+  return lines;
+}
+
+export function migrateSkillDirectory(plan: SkillDirMigrationPlan): () => SkillDirMigrationResult {
+  const current = planSkillDirectoryMigration(plan.root, plan.fromDir, plan.toDir, plan.toAgentsDir, plan.options);
+  if (current.snapshot !== plan.snapshot) throw new InputError('Skills 迁移计划在确认后已变化，请重新预览并确认。');
+  const { root, fromDir, toDir, moved, removedAgents, oldDirTracked, policy } = current;
+  const fromSkillsAbs = resolve(root, fromDir);
+  for (const entry of moved) moveMigrationEntry(entry.source, entry.destination);
+  if (policy?.updatedTargets) replaceJson(join(root, policy.path), policy.previous, policy.content);
   const protectedKeys = new Set([normalizePathKey(root), normalizePathKey(evolveDir(root))]);
-  const removedEmptyDirs: string[] = [];
-  if (removeIfEmptyRegularDir(fromSkillsAbs, protectedKeys)) removedEmptyDirs.push(fromRel);
-  if (oldAgentsAbs && shouldCleanOldAgents && removeIfEmptyRegularDir(oldAgentsAbs, protectedKeys)) {
-    removedEmptyDirs.push(oldAgentsAbs);
-  }
-  const oldParent = dirname(fromSkillsAbs);
-  if (removeIfEmptyRegularDir(oldParent, protectedKeys)) removedEmptyDirs.push(oldParent);
+  removeIfEmptyRegularDir(fromSkillsAbs, protectedKeys);
+  removeIfEmptyRegularDir(dirname(fromSkillsAbs), protectedKeys);
 
-  removeManifestTarget(status.manifest_path, fromSkillsAbs);
-  const policyMigration = rewriteEvolutionPolicySkillRoot(root, fromDir, toDir);
-
-  return {
-    fromDir,
-    toDir,
-    movedSkills,
-    removedRetiredSkills,
-    removedAgents,
-    removedEmptyDirs,
-    oldDirTracked,
-    ...(policyMigration.updated && policyMigration.path
-      ? { updatedPolicy: { path: policyMigration.path, updatedTargets: policyMigration.updatedTargets } }
-      : {}),
+  // 丢弃原安装记录和可重建的 Agent 前，先确保新目录已成功初始化。
+  return () => {
+    const cleanedAgents: string[] = [];
+    if (removedAgents.length) {
+      const agentsDir = dirname(removedAgents[0].path);
+      validateInstallDirectory(root, agentsDir, '原 Agents');
+      for (const agent of removedAgents) {
+        if (lstatSync(agent.path, { throwIfNoEntry: false })?.isFile() && sha256Hex(readFileSync(agent.path)) === agent.sha256) {
+          rmSync(agent.path, { force: true, ...RM_RETRY_OPTIONS });
+          cleanedAgents.push(agent.name);
+        }
+      }
+      removeIfEmptyRegularDir(agentsDir, protectedKeys);
+    }
+    removeManifestTarget(manifestPath(root, 'project'), fromSkillsAbs);
+    return {
+      fromDir, toDir, movedSkills: moved.filter(item => item.kind !== 'asset').map(item => item.name),
+      removedAgents: cleanedAgents, oldDirTracked,
+      ...(policy?.updatedTargets ? { updatedPolicy: { path: policy.path, updatedTargets: policy.updatedTargets } } : {}),
+    };
   };
 }
 
@@ -585,7 +638,7 @@ export function registerOmpInit(api: OmpExtensionApi) {
             '',
             '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
             '  /evolve-init update [宿主] [--force]          预览并更新当前项目已安装的 Skills 与 Agents',
-            '  /evolve-init openviking [init|skills|status] 初始化、同步 Skills 基线或查看 OpenViking 状态',
+            '  /evolve-init openviking [init|skills|finish|status] 初始化、同步基线、接手发布或查看状态',
             '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
             '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
             '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',
@@ -628,14 +681,14 @@ export function registerOmpInit(api: OmpExtensionApi) {
 
         const skillsRoot = choice.dir.replace(/\/$/, '');
         const isPluginReuse = choice.reused && !choice.target && skillsRoot !== 'skills';
-        const switching = Boolean(choice.previousDir);
-        const trackedBeforeSwitch = choice.previousDir ? hasTrackedEvolveSkills(root, choice.previousDir) : false;
         const openVikingConfigured = Boolean(readProject(root));
-        const effect = switching
+        const migrationPlan = choice.previousDir
+          ? planSkillDirectoryMigration(root, choice.previousDir, choice.dir, choice.agentsDir, { openViking: openVikingConfigured })
+          : undefined;
+        const effect = migrationPlan
           ? [
-            `将把 ${choice.previousDir} 中已有的随包 Skills 迁移到 ${choice.dir}（保留本地修改并补齐缺失的随包 Skills），清理旧目录中的随包 Skills 与 Agents（保留自定义文件），仅写入工作区，不自动提交 Git。`,
-            ...(trackedBeforeSwitch ? ['旧目录包含已提交到 Git 的文件，切换后请检查 git status 并提交变更。'] : []),
-            ...(openVikingConfigured ? ['当前仓库已接入 OpenViking：若演进策略引用了旧目录将一并改写，提交 Git 变更后请运行 /evolve-init openviking skills 同步远端技能基线。'] : []),
+            '按清单迁移并补齐缺失的随包 Skills 和 Agents。保留本地定制，只写入工作区，不提交 Git。',
+            ...(openVikingConfigured ? ['当前仓库已接入 OpenViking：提交 Git 变更后请运行 /evolve-init openviking skills 同步远端技能基线。'] : []),
           ].join('\n')
           : isPluginReuse
             ? `检测到已有插件目录 ${choice.dir}，将保留现有 Skill 文件，仅继续执行本地 .gitignore、软链接与引导检查。`
@@ -643,6 +696,8 @@ export function registerOmpInit(api: OmpExtensionApi) {
               ? `将在已有目录 ${choice.dir} 中补齐缺失的随包 Skills（不覆盖本地修改），仅写入工作区，不自动提交 Git。`
               : `将安装项目 Skills 到 ${choice.dir}（Agents 到 ${choice.agentsDir ?? '.evolve/agents/'}），仅写入工作区，不自动提交 Git。`;
 
+        const session = ctx.sessionManager.getSessionId();
+        const leaf = ctx.sessionManager.getLeafId();
         const confirmLines = [
           `项目：${root}`,
           ...(choice.previousDir
@@ -650,15 +705,17 @@ export function registerOmpInit(api: OmpExtensionApi) {
             : [`Skills 目录：${choice.dir}${choice.reused ? '（复用已有目录）' : ''}`]),
           '',
           effect,
+          ...(migrationPlan ? skillDirectoryMigrationPreviewLines(migrationPlan) : []),
         ];
         if (!await ctx.ui.confirm('确认纯本地初始化 Evolve 项目工作流？', confirmLines.join('\n'))) {
           ctx.ui.notify('已取消，未初始化项目。', 'info');
           return;
         }
 
-        const migrated = choice.previousDir
-          ? migrateSkillDirectory(root, choice.previousDir, choice.dir, choice.agentsDir)
-          : undefined;
+        if (ctx.sessionManager.getSessionId() !== session || ctx.sessionManager.getLeafId() !== leaf || realpathSync(ctx.cwd) !== root) {
+          throw new InputError('会话或项目已变更，请重新预览并确认初始化。');
+        }
+        const finishMigration = migrationPlan && migrateSkillDirectory(migrationPlan);
 
         const installed = isPluginReuse
           ? undefined
@@ -666,12 +723,13 @@ export function registerOmpInit(api: OmpExtensionApi) {
               useProjectRoot: choice.target === 'generic',
             });
 
+        const migrated = finishMigration?.();
         const post = await runLocalInitPostSteps(root, skillsRoot, ctx);
         const installLine = !installed
           ? '已复用现有插件目录'
           : `新增 ${installed.installed.length} 个、保留 ${installed.kept.length} 个`;
         const switchLine = migrated
-          ? `已从 ${migrated.fromDir} 迁移到 ${migrated.toDir}（迁移 ${migrated.movedSkills.length} 个随包 Skills${migrated.removedAgents.length ? `，清理 ${migrated.removedAgents.length} 个旧随包 Agents` : ''}${migrated.updatedPolicy ? `，改写 ${migrated.updatedPolicy.path} 中 ${migrated.updatedPolicy.updatedTargets} 个演进目标` : ''}）`
+          ? `已从 ${migrated.fromDir} 迁移到 ${migrated.toDir}（迁移 ${migrated.movedSkills.length} 个 Skills${migrated.removedAgents.length ? `，清理 ${migrated.removedAgents.length} 个确认未修改的随包 Agents` : ''}${migrated.updatedPolicy ? `，改写 ${migrated.updatedPolicy.path} 中 ${migrated.updatedPolicy.updatedTargets} 个演进目标` : ''}）`
           : undefined;
         const nextStepLine = openVikingConfigured && migrated
           ? '下一步：检查 git status 并提交旧目录移除、新目录及策略变更；提交后请运行 /evolve-init openviking skills 同步远端技能基线（如需本机软链接可运行 /evolve-init link）。'

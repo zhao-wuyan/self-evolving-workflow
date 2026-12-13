@@ -14,6 +14,7 @@ export {
   type InstallSkillsOptions,
   type PluginInstallOptions,
   type UpdateOptions,
+  type WorkflowUpdateTargets,
   type SkillInstallStatus,
 } from './install/targets.js';
 export { projectInstructionPlan, provisionProjectInstructions } from './install/instructions.js';

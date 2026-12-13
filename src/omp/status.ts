@@ -21,7 +21,12 @@ function sessionSummary(root: string) {
   let open = 0;
   const lines = [''];
   for (const session of sessions) {
-    if (session.status !== 'open') continue;
+    if (session.status !== 'open') {
+      if (session.openviking?.publication?.state === 'pending') {
+        lines.push(`${session.id}：OpenViking 待发布 · /evolve-init openviking finish ${session.id}`);
+      }
+      continue;
+    }
     open++;
     let finished = 0;
     for (const step of session.steps) {

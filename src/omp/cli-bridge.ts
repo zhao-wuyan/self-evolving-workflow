@@ -96,6 +96,16 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
       }
     }
   }
+  return runBundledCli(root, argv, signal, agentKind);
+}
+
+// 仅供已确认的交互命令调用，不扩大模型可传入的 argv 范围。
+export function runBundledOpenVikingFinish(root: string, session: string, revision: number) {
+  return runBundledCli(root, ['openviking', 'finish', '--session', session, '--actor', 'omp-main',
+    '--expected-orchestration-revision', String(revision)]);
+}
+
+async function runBundledCli(root: string, argv: string[], signal?: AbortSignal, agentKind?: 'main' | 'sub') {
   signal?.throwIfAborted();
   // OMP 的 process.execPath 是 omp.exe；只依赖 Node，不依赖全局 evolve。
   const node = /^node(?:\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : 'node';

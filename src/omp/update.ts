@@ -7,11 +7,12 @@ import { gitText } from '../openviking/git.js';
 import { readProject } from '../openviking/config.js';
 import {
   installHosts, installStatus, pluginStatus, updateWorkflow,
-  type ProjectInstallHost, type SkillInstallStatus,
+  type ProjectInstallHost, type SkillInstallStatus, type WorkflowUpdateTargets,
 } from '../workflow-install.js';
+import { skillUpdateSignature, pluginUpdateSignature } from '../install/status-and-update.js';
 import { hasEvolveAgentFiles } from '../install/agents.js';
 import { normalizePathForCompare } from '../install/link-git.js';
-import { hasManagedLinksInHost, isManagedLinkContainer, type LinkHost } from '../install/links.js';
+import { hasManagedLinksInHost, isManagedLinkContainer, linkHosts, type LinkHost } from '../install/links.js';
 import { hasEvolveSkillFiles } from '../install/targets.js';
 
 const bundledSkillsSource = normalizePathForCompare(fileURLToPath(new URL('../../skills', import.meta.url)));
@@ -45,7 +46,7 @@ export function parseUpdateArgs(raw: string): ParsedUpdateArgs {
     }
     if (host) throw new InputError(usage);
     const parts = lower.split(',').filter(Boolean);
-    if (!parts.length || parts.some(part => !allowedHosts.has(part))) {
+    if (!parts.length || parts.some(part => !allowedHosts.has(part)) || (parts.includes('all') && lower !== 'all')) {
       throw new InputError(usage);
     }
     host = lower;
@@ -111,7 +112,8 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
   }
 
   const root = realpathSync(ctx.cwd);
-  const status = installStatus(root, { scope: 'project', ...(parsed.host ? { host: parsed.host } : {}) });
+  const host = parsed.host === 'all' ? undefined : parsed.host;
+  const status = installStatus(root, { scope: 'project', host });
   const symlinkedTargets = status.targets.filter(target => isLinkedHostTarget(root, target));
   const installedSkillTargets = status.targets.filter(target =>
     normalizePathForCompare(target.skills_dir) !== bundledSkillsSource
@@ -119,7 +121,7 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
     && (target.skills.some(item => item.on_disk) || target.agents.some(item => item.on_disk)),
   );
   const plugins = pluginStatus(root, { scope: 'project' });
-  const hostFilter = parsed.host && parsed.host !== 'all' ? new Set(parsed.host.split(',')) : undefined;
+  const hostFilter = host ? new Set(host.split(',')) : undefined;
   const installedPluginTargets = plugins.targets.filter(target =>
     target.on_disk && (!hostFilter || hostFilter.has(target.host)),
   );
@@ -142,8 +144,8 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
     `随包版本：v${status.bundle_version}${parsed.force ? '（强制覆盖模式）' : ''}`,
     '',
   ];
-  let anyChanges = false;
   const touchedDirs: string[] = [];
+  const targets: WorkflowUpdateTargets = { skills: [], plugins: [] };
 
   for (const target of installedSkillTargets) {
     const skills = summarizeStatusBucket(target.skills, parsed.force);
@@ -151,7 +153,7 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
     const instructionsOutdated = target.instructions_status === 'outdated';
     if (!skills.hasChanges && !agents.hasChanges && !instructionsOutdated) continue;
 
-    anyChanges = true;
+    targets.skills.push({ dir: target.skills_dir, signature: skillUpdateSignature(target) });
     touchedDirs.push(target.skills_dir, target.agents_dir);
     previewLines.push(`• ${displayRel(root, target.skills_dir)}${target.host ? `（宿主：${target.host}）` : ''}`);
     if (skills.upgrade.length) previewLines.push(`  - 替换 Skills（${skills.upgrade.length}）：${skills.upgrade.join('、')}`);
@@ -172,12 +174,12 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
 
   for (const plugin of installedPluginTargets) {
     if (plugin.status !== 'outdated' && !parsed.force) continue;
-    anyChanges = true;
+    targets.plugins.push({ host: plugin.host, pluginDir: plugin.plugin_dir, signature: pluginUpdateSignature(plugin) });
     touchedDirs.push(plugin.plugin_dir);
     previewLines.push(`• 插件 ${plugin.host}（${displayRel(root, plugin.plugin_dir)}）：${plugin.status === 'outdated' ? '需要更新' : '强制刷新'}`);
   }
 
-  if (!anyChanges) {
+  if (!targets.skills.length && !targets.plugins.length) {
     const dirs = [
       ...installedSkillTargets.map(item => displayRel(root, item.skills_dir)),
       ...installedPluginTargets.map(item => `${item.host} 插件`),
@@ -194,17 +196,18 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
     previewLines.push('说明：更新会整目录替换内容不同的 Skill 且不自动合并；仅写入本地工作区，不自动提交 Git。');
   }
 
+  const session = ctx.sessionManager.getSessionId();
+  const leaf = ctx.sessionManager.getLeafId();
   const confirmed = await ctx.ui.confirm('确认更新当前项目的 Evolve Skills 与 Agents？', previewLines.join('\n'));
   if (!confirmed) {
     ctx.ui.notify('已取消，未修改项目 Skills。', 'info');
     return;
   }
 
-  const result = updateWorkflow(root, {
-    scope: 'project',
-    ...(parsed.host ? { host: parsed.host } : {}),
-    ...(parsed.force ? { force: true } : {}),
-  });
+  if (ctx.sessionManager.getSessionId() !== session || ctx.sessionManager.getLeafId() !== leaf || realpathSync(ctx.cwd) !== root) {
+    throw new InputError('会话或项目已变更，请重新预览并确认更新。');
+  }
+  const result = updateWorkflow(root, { scope: 'project', host, targets, force: parsed.force });
 
   const summary: string[] = [
     `项目 Skills 更新完成（随包版本 v${result.bundle_version}）`,
@@ -235,5 +238,8 @@ export async function handleOmpUpdate(rest: string, ctx: OmpCommandContext): Pro
       ? '下一步：运行 git diff 检查变更并提交到 Git；提交后请运行 /evolve-init openviking skills 将更新后的 Skills 基线同步到远端 OpenViking。'
       : '下一步：运行 git diff 检查变更后再提交到 Git。',
   );
+  if (symlinkedTargets.length || linkHosts.some(linkHost => hasManagedLinksInHost(root, linkHost))) {
+    summary.push('本次不改动其他宿主或工作区的链接；如需刷新本机受管链接，请运行 /evolve-init link apply。');
+  }
   ctx.ui.notify(summary.join('\n'), 'info');
 }

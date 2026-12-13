@@ -7,10 +7,14 @@ import { isRepositoryId } from '../wiki-entry.js';
 import { isProjectSkillEntry, workflowPath, workflowRecord } from '../workflow-skills.js';
 import type { EvolutionPolicy, OpenVikingProject } from './types.js';
 
-export function connectionConfig(): { url: string; api_key: string } {
+export function connectionConfigPath(): string {
   const override = process.env.EVOLVE_OPENVIKING_CONFIG;
   if (override && !isAbsolute(override)) throw new InputError('OPENVIKING_CONFIG_PATH must be absolute');
-  const path = override ?? join(homedir(), '.openviking', 'ovcli.conf');
+  return override ?? join(homedir(), '.openviking', 'ovcli.conf');
+}
+
+export function connectionConfig(): { url: string; api_key: string } {
+  const path = connectionConfigPath();
   let input: Record<string, unknown>;
   try { input = workflowRecord(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), 'OpenViking connection'); }
   catch { throw new InputError('OPENVIKING_CONFIG_INVALID: configure ~/.openviking/ovcli.conf or EVOLVE_OPENVIKING_CONFIG'); }

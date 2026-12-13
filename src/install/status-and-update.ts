@@ -35,7 +35,7 @@ import {
   isManagedLinkEntry,
   refreshManagedSkillLinksAfterUpdate,
 } from './links.js';
-import { applyPluginTargets, hasPluginManifest, installPlugins, resolvePluginTarget } from './plugins.js';
+import { applyPluginTargets, hasPluginManifest, installPlugins, pluginStatus, resolvePluginTarget } from './plugins.js';
 import {
   bundle,
   bundlePackageVersion,
@@ -930,11 +930,35 @@ function detectScopeTargets(root: string, scope: InstallScope, hostFilter?: read
   return { skillTargets, pluginHosts };
 }
 
-/**
- * Auto-detect installed project and user Skill/Plugin targets and update them
- * non-interactively with `--upgrade --prune --yes` semantics, or quick-install
- * when no targets exist yet.
- */
+interface SkillUpdateSnapshot {
+  host?: ProjectInstallHost;
+  skills_dir: string;
+  agents_dir: string;
+  instructions: string;
+  instructions_status: string;
+  skills: readonly SkillInstallStatus[];
+  agents: readonly SkillInstallStatus[];
+}
+
+interface PluginUpdateSnapshot {
+  status: SkillInstallStatus['status'];
+  plugin_dir: string;
+  marketplace_path?: string;
+  installed_sha256?: string;
+  bundle_sha256: string;
+}
+
+export function skillUpdateSignature(target: SkillUpdateSnapshot): string {
+  return JSON.stringify([target.host, target.skills_dir, target.agents_dir, target.instructions, target.instructions_status,
+    ...[target.skills, target.agents].map(items => items.map(item =>
+      [item.name, item.status, item.on_disk, item.tracked_in_manifest, item.source, item.installed_sha256, item.bundle_sha256]))]);
+}
+
+export function pluginUpdateSignature(target: PluginUpdateSnapshot): string {
+  return JSON.stringify([target.status, target.plugin_dir, target.marketplace_path, target.installed_sha256, target.bundle_sha256]);
+}
+
+/** Detect and update installed targets, or quick-install when no targets exist yet. */
 export function updateWorkflow(root: string, options: UpdateOptions = {}) {
   const resolvedRoot = resolve(root);
   const requestedSkills = options.skill ?? [];
@@ -944,7 +968,7 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
     : options.plugin
       ? parsePluginHosts(options.host)
       : parseInstallTargets(options.host, options.scope ?? 'project');
-  const scopesToScan: InstallScope[] = options.scope ? [options.scope] : ['project', 'user'];
+  const scopesToScan: InstallScope[] = options.targets ? ['project'] : options.scope ? [options.scope] : ['project', 'user'];
 
   const plan = new Map<InstallScope, { skillTargets: InstallTarget[]; pluginHosts: PluginHost[] }>();
   for (const scope of scopesToScan) {
@@ -952,10 +976,33 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
       ? requestedHosts.filter((host): host is InstallHost => host !== 'evolve')
       : requestedHosts;
     const detected = detectScopeTargets(resolvedRoot, scope, scopeHosts);
-    plan.set(scope, {
-      skillTargets: options.plugin ? [] : detected.skillTargets,
-      pluginHosts: detected.pluginHosts,
-    });
+    if (options.targets) {
+      const skillTargets = options.targets.skills.length ? (() => {
+        const status = installStatus(resolvedRoot, { scope, host: options.host });
+        return options.targets.skills.map(({ dir, signature }) => {
+          const target = detected.skillTargets.find(item => item.skillsDir === dir);
+          const current = status.targets.find(item => item.skills_dir === dir);
+          if (!target || !current || skillUpdateSignature(current) !== signature) {
+            throw new InputError(`预览后 Skills 目标 ${dir} 已变更，请重新确认更新。`);
+          }
+          return target;
+        });
+      })() : [];
+      const pluginHosts = options.targets.plugins.length ? (() => {
+        const status = pluginStatus(resolvedRoot, { scope });
+        return options.targets.plugins.map(({ host, pluginDir, signature }) => {
+          const current = status.targets.find(item => item.host === host);
+          if (!detected.pluginHosts.includes(host) || !current?.on_disk || current.plugin_dir !== pluginDir ||
+              pluginUpdateSignature(current) !== signature) {
+            throw new InputError(`预览后 ${host} 插件目标已变更，请重新确认更新。`);
+          }
+          return host;
+        });
+      })() : [];
+      plan.set(scope, { skillTargets, pluginHosts });
+    } else {
+      plan.set(scope, { skillTargets: options.plugin ? [] : detected.skillTargets, pluginHosts: detected.pluginHosts });
+    }
   }
 
   const hasDetectedTargets = [...plan.values()].some(
@@ -963,7 +1010,9 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
   );
   const mode: 'detected' | 'quick_install' = hasDetectedTargets ? 'detected' : 'quick_install';
 
-  if (options.scope) {
+  if (options.targets) {
+    // The explicitly previewed targets above are the complete execution plan.
+  } else if (options.scope) {
     const entry = plan.get(options.scope)!;
     if (requestedHosts) {
       for (const host of requestedHosts) {
@@ -1051,7 +1100,8 @@ export function updateWorkflow(root: string, options: UpdateOptions = {}) {
   const touchedProjectSource = skillTargetResults.some(
     item => item.scope === 'project' && (item.host === 'evolve' || item.host === undefined),
   ) || (!options.plugin && (!options.scope || options.scope === 'project') && resolve(join(resolvedRoot, 'skills')) === resolve(source));
-  const refreshedLinks = touchedProjectSource ? refreshManagedSkillLinksAfterUpdate(resolvedRoot) : null;
+  // An interactive preview authorizes project targets, not shared hooks or other worktrees.
+  const refreshedLinks = !options.targets && touchedProjectSource ? refreshManagedSkillLinksAfterUpdate(resolvedRoot) : null;
 
   const touchedScopes = scopesToScan.filter(scope => {
     const entry = plan.get(scope);

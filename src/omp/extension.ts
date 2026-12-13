@@ -46,14 +46,15 @@ function assertRun(store: WorkflowStore, binding?: RunBinding) {
   if (binding && store.brief(binding.session, binding.run).status !== 'running') throw new InputError('Select a running Evolve Run');
 }
 function latestAssociation(ctx: OmpContext, store: WorkflowStore): HostKnowledgeEvent | undefined {
-  let latest: HostKnowledgeEvent | undefined;
-  for (const entry of ctx.sessionManager.getBranch()) {
-    if (entry.type === 'reset_boundary' || entry.customType === 'reset_boundary') latest = undefined;
+  const branch = ctx.sessionManager.getBranch();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type === 'reset_boundary' || entry.customType === 'reset_boundary') return;
     if (entry.type !== 'custom' || entry.customType !== associationType) continue;
+    // 该事件已含累计回执；外来会话事件也会截断可见范围，不回读更老的关联。
     const data = entry.data as { eventId?: unknown } | undefined;
-    latest = store.hostKnowledge(requireText(data?.eventId, 'host knowledge association'), ctx.sessionManager.getSessionId());
+    return store.hostKnowledge(requireText(data?.eventId, 'host knowledge association'), ctx.sessionManager.getSessionId());
   }
-  return latest;
 }
 
 export default function ompExtension(api: OmpExtensionApi) {
