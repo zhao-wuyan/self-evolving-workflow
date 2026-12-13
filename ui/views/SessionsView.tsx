@@ -15,6 +15,27 @@ import {
 
 export type SessionTier = 'workflow' | 'managed' | 'host';
 
+function PublicationNotice({ session }: { session: NonNullable<PanelSessionsOverviewDto['workflow']['selected']> }) {
+  const publication = session.openviking?.publication;
+  if (!publication) return null;
+  const target = `--session ${session.id} --actor operator --expected-orchestration-revision ${session.orchestration_revision}`;
+  switch (publication.state) {
+    case 'published':
+      return <NoticeStrip tone="ok" message={`OpenViking 已发布，版本 ${publication.release_id?.slice(0, 12)}`} />;
+    case 'no_change':
+      return <NoticeStrip tone="ok" message="OpenViking 同步完成，没有需要发布的变更。" />;
+    case 'abandoned':
+      return <NoticeStrip message="已放弃本次 OpenViking 发布，本地成果已保留。" />;
+    case 'running':
+      return <NoticeStrip message="OpenViking 正在发布。请稍后刷新，确认原进程中断后再用 openviking finish 恢复。" />;
+    case 'pending':
+      return <NoticeStrip tone="warn" message={`本地会话已完成，OpenViking 待发布。核对同步内容后运行 evolve openviking finish ${target}。若只保留本地成果，可改用 openviking abandon 并加 --confirm。`} />;
+    case 'failed':
+    case 'conflict':
+      return <NoticeStrip tone="error" message={`本地会话已完成，OpenViking ${publication.state === 'conflict' ? '发布冲突' : '发布失败'}（${publication.error}）。解决后运行 evolve openviking finish ${target}`} />;
+  }
+}
+
 export function SessionsView({
   bridge,
   workspace,
@@ -339,6 +360,9 @@ export function SessionsView({
                 </span>
               </div>
 
+              {workflowSel.openviking && (workflowSel.status === 'completed'
+                ? <PublicationNotice session={workflowSel} />
+                : <NoticeStrip message="完成会话后将按项目策略同步 OpenViking，包括已审批的 Wiki 和明确共享的记忆。" />)}
               <div>
                 <div class="sub-heading">步骤链 Steps ({workflowSel.steps.length})</div>
                 <div class="step-rail">
@@ -466,7 +490,7 @@ export function SessionsView({
                       setBusy(true);
                       try {
                         await bridge.completeWorkflow({ sessionId: workflowSel.id, revision: workflowSel.orchestration_revision }, workspace);
-                        setNotice({ tone: 'ok', text: `已完成 Session ${workflowSel.id} 并触发收尾入队` });
+                        setNotice(workflowSel.openviking ? null : { tone: 'ok', text: `已完成 Session ${workflowSel.id} 并触发收尾入队` });
                         await load(workflowSel.id);
                         onRefreshOverview();
                       } catch (err) {
@@ -476,7 +500,7 @@ export function SessionsView({
                       }
                     })()}
                   >
-                    完成 Session (session complete)
+                    {workflowSel.openviking ? '完成会话并同步 OpenViking' : '完成 Session (session complete)'}
                   </button>
                 )}
               </div>

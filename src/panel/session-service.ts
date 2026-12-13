@@ -23,6 +23,7 @@ import {
 } from '../runtime/session-queries.js';
 import { createModelClient } from '../upstream/llm.js';
 import { WorkflowStore } from '../workflow-runtime.js';
+import { finishCompletedSession } from '../openviking/session-completion.js';
 import type { PanelContextManager } from './context.js';
 import type {
   PanelArtifactDto,
@@ -234,7 +235,7 @@ export class PanelSessionService {
     }
   }
 
-  completeWorkflowSession(
+  async completeWorkflowSession(
     sessionId: string,
     input: { actor?: string; revision?: number; evidence?: string[]; project?: string },
     workspace?: string,
@@ -245,15 +246,11 @@ export class PanelSessionService {
     }
     const store = new WorkflowStore(root);
     try {
-      return store.completeSession(
-        requireText(sessionId, 'Session ID'),
-        {
-          actor: input.actor?.trim() || 'evolve-studio',
-          revision: input.revision,
-          evidence: input.evidence,
-        },
-        input.project?.trim() || nativeCloseoutProject(root),
-      );
+      const id = requireText(sessionId, 'Session ID');
+      const mutation = { actor: input.actor?.trim() || 'evolve-studio', revision: input.revision, evidence: input.evidence };
+      const completed = store.completeSession(id, mutation, input.project?.trim() || nativeCloseoutProject(root));
+      const { fields } = await finishCompletedSession(store, completed, mutation);
+      return { ...completed, ...fields };
     } finally {
       store.close();
     }

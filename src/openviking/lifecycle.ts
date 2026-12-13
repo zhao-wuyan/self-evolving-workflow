@@ -9,6 +9,7 @@ import { reviewSession, type ReviewedRun, type SkillSignal } from '../retrospect
 import { readSkillReplayReceipt, verifySkillCommit } from '../skill-replay.js';
 import { installSkills, installStatus, shippedSkillNames, type InstallHost, type ProjectInstallHost } from '../workflow-install.js';
 import { WorkflowStore, workflowId, type Mutation } from '../workflow-runtime.js';
+import { changed } from '../runtime/session-queries.js';
 import { bindWorkflowSkill, findProjectSkillAsset, isProjectSkillPath, projectSkillPackageKey, projectSkillRootOf, projectSkillRoots, workflowHead, workflowPath, type ProjectSkillRoot } from '../workflow-skills.js';
 import { Wiki, readWikiPages } from '../wiki.js';
 import { readPolicy, readProject, privateProjectUri, projectFile, replaceJson } from './config.js';
@@ -435,18 +436,20 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
   if (!assets || assets.phase !== 'ready' || !assets.skill_commit || session.status !== 'completed') throw new InputError('OPENVIKING_SESSION_NOT_COMPLETED');
   const project = readProject(root);
   if (!project || project.project_id !== assets.project_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
-  if (['no_change', 'published'].includes(assets.publication?.state ?? '')) return { session_id: id, orchestration_revision: session.revision, openviking: assets, replayed: true };
+  if (['no_change', 'published', 'abandoned'].includes(assets.publication?.state ?? '')) return { session_id: id, orchestration_revision: session.revision, openviking: assets, replayed: true };
   const folder = join(root, '.agent-memory', 'openviking', 'jobs', workflowId(id, 'Session ID'));
   return locked(folder, async () => {
+    // 旧的 running 回执只能说明曾经获得执行权，不能用于失败后的再次上传。
+    changed(id, change.revision, store.status(id).revision);
     const started = store.recordAssetPublication(id, { state: 'running' }, change);
     const fence = { ...change, revision: started.orchestration_revision, requestId: undefined };
-    const path = join(folder, 'finish.json');
-    const job: FinishJob = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {
-      created_at: new Date().toISOString(), base_release: assets.release_id, base_commit: assets.skill_commit!, local_head: workflowHead(root), replay_ids: [],
-    };
-    saveJob(path, job);
     try {
       if (project.enabled === false) return store.recordAssetPublication(id, { state: 'failed', error: 'OPENVIKING_DISABLED' }, fence);
+      const path = join(folder, 'finish.json');
+      const job: FinishJob = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {
+        created_at: new Date().toISOString(), base_release: assets.release_id, base_commit: assets.skill_commit!, local_head: workflowHead(root), replay_ids: [],
+      };
+      saveJob(path, job);
       assertManagedClean(root);
       const client = new OpenVikingClient();
       await client.identity(project);

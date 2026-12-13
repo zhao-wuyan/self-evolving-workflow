@@ -49,7 +49,13 @@ test('a preparing remote Session can repair its pending Skill through the fenced
   assert.throws(() => f.open('repair-chain', 'missing-skill'), /Workflow package is unavailable/);
   const pending = f.status('repair-chain');
   assert.equal(pending.openviking.phase, 'preparing');
-  assert.throws(() => f.open('blocked-by-unrepaired-chain', 'sample'), /OPENVIKING_ACTIVE_SESSION/);
+  assert.throws(() => f.open('blocked-by-unrepaired-chain', 'sample'), error => {
+    const message = String(error.stderr);
+    assert.match(message, /OPENVIKING_ACTIVE_SESSION: repair-chain .*open, preparing/);
+    assert.ok(message.includes(`openviking sync --session repair-chain --actor operator --expected-orchestration-revision ${pending.orchestration_revision}`));
+    assert.doesNotMatch(message, /abandon|openviking finish/);
+    return true;
+  });
   assert.throws(() => f.next('repair-chain'), /OPENVIKING_ASSETS_NOT_READY/);
 
   const repaired = f.evolve('session', 'step', 'update', ...f.fence('repair-chain', pending.orchestration_revision),

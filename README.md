@@ -156,6 +156,14 @@ evolve skill link --host agy          # 支持 agy|claude|codex|omp|all；查看
   evolve openviking knowledge publish --approval <预览返回的哈希>
   ```
   发布仅更新预览中的差异条目，保留远端 Skills、Memory 与未选 Wiki；`openviking sync` / `finish` 仍用于 Session 级资产同步。
+- **会话已完成但新会话被阻塞**：Studio 和 CLI 完成会话时都会处理绑定的 OpenViking 发布。遇到 `OPENVIKING_ACTIVE_SESSION`，先用 `evolve session get --session <id>` 核对来源和状态。旧会话仍是 `pending` 时，按提示使用当前版本号执行以下二选一操作，无需关闭同步。
+  ```sh
+  # 核对已审批 Wiki、共享记忆及演进策略后接手发布
+  evolve openviking finish --session <id> --actor operator --expected-orchestration-revision <n>
+  # 永久放弃这次待发布任务，保留本地成果，不影响后续会话的同步
+  evolve openviking abandon --session <id> --actor operator --expected-orchestration-revision <n> --confirm
+  ```
+  `running` 表示发布已开始。请等待原进程结束，只有确认中断后才用 `finish` 恢复。
 
 ### 个人跨项目经验库
 

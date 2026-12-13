@@ -983,6 +983,7 @@ table.ledger-table tr:last-child td {
 
 .notice-strip {
   padding: 12px 16px;
+  overflow-wrap: anywhere;
   border: 1px solid var(--border);
   background: var(--bg-canvas);
   display: flex;

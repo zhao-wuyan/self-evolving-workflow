@@ -170,9 +170,29 @@ export class WorkflowStore {
   assertAssetSessionAvailable(id: string) {
     for (const row of this.db.prepare('SELECT body FROM sessions WHERE id <> ?').all(id)) {
       const session = JSON.parse(String(row.body)) as Session;
-      if (session.openviking && (session.status === 'open' || ['pending', 'running'].includes(session.openviking.publication?.state ?? ''))) {
-        throw new InputError('OPENVIKING_ACTIVE_SESSION: ' + session.id);
+      const assets = session.openviking;
+      if (!assets) continue;
+      const open = session.status === 'open';
+      const state = open ? assets.phase : assets.publication?.state;
+      if (!open && state !== 'pending' && state !== 'running') continue;
+      // 旧会话也可从原始回执识别来源，无需改写已封存的 Session。
+      const source = this.db.prepare(`SELECT json_extract(receipt, '$.receipt.actor') AS actor FROM requests
+        WHERE session = ? AND json_extract(receipt, '$.receipt.action') = ? LIMIT 1`)
+        .get(session.id, open ? 'session.open' : 'session.complete');
+      const details = [
+        `OPENVIKING_ACTIVE_SESSION: ${session.id} (${session.status}, ${state}, ${open ? '创建' : '完成'}者: ${source?.actor ?? '未知'})`,
+        `查看会话：evolve session get --session ${session.id}`,
+      ];
+      const fence = `--session ${session.id} --actor operator --expected-orchestration-revision ${session.revision}`;
+      if (open) {
+        details.push(state === 'preparing' ? `修复准备错误后继续同步：evolve openviking sync ${fence}` : '请先继续并完成该会话。');
+      } else if (state === 'pending') {
+        details.push(`核对已审批 Wiki 和共享记忆后接手发布：evolve openviking finish ${fence}`,
+          `或保留本地成果，永久放弃本次发布：evolve openviking abandon ${fence} --confirm`);
+      } else {
+        details.push(`发布正在进行，请等待。确认原进程中断后恢复：evolve openviking finish ${fence}`);
       }
+      throw new InputError(details.join('\n'));
     }
   }
 
@@ -220,8 +240,10 @@ export class WorkflowStore {
       changed(id, change.revision, session.revision);
       if (session.status !== 'completed' || !session.openviking) throw new InputError('OPENVIKING_SESSION_NOT_COMPLETED');
       const previous = session.openviking.publication?.state;
-      const terminal = ['no_change', 'published'];
-      if (terminal.includes(previous ?? '')) {
+      if (publication.state === 'abandoned') {
+        // 与 finish 的 running 声明在同一事务内竞争，不能撤销已开始的远端操作。
+        if (previous !== 'pending' || change.revision === undefined) throw new InputError('OPENVIKING_PUBLICATION_NOT_PENDING');
+      } else if (previous === 'abandoned' || previous === 'no_change' || previous === 'published') {
         if (JSON.stringify(session.openviking.publication) !== JSON.stringify(publication)) throw new InputError('OPENVIKING_PUBLICATION_TERMINAL');
       } else if (publication.state === 'running') this.assertAssetSessionAvailable(id);
       else if (previous !== 'running' || !['no_change', 'published', 'failed', 'conflict'].includes(publication.state)) {
@@ -665,11 +687,15 @@ export class WorkflowStore {
 
   completeSession(id: string, change: Mutation, project = nativeCloseoutProject(this.root)) {
     project = requireText(project, 'source project ID');
-    return this.mutate(id, 'session.complete', change, { project }, session => {
+    // 幂等重放会跳过事务回调。原回执不变，调用方不能据此重新发起发布。
+    let recorded = false;
+    const completion = this.mutate(id, 'session.complete', change, { project }, session => {
       const result = buildAndQueueSessionCloseout(this.db, this.root, session, project);
       if (session.openviking) session.openviking.publication = { state: 'pending' };
+      recorded = true;
       return result;
     });
+    return recorded ? completion : { ...completion, replayed: true };
   }
 
   team(id: string, runId: string, action: 'assign' | 'report' | 'cancel', assignment: Assignment, change: Mutation) {

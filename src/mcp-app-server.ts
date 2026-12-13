@@ -491,7 +491,7 @@ export function createEvolveMcpServer(options: McpAppServerOptions = {}): Evolve
     workspace: z.string().optional(),
   }, ({ sessionId, runId, workspace, ...rest }) => services.sessions.transitionWorkflowRun(sessionId, runId, rest, workspace));
 
-  registerAppOnly('evolve_app_workflow_complete', 'Complete Workflow Session and queue closeout', {
+  registerAppOnly('evolve_app_workflow_complete', 'Complete Workflow Session, queue closeout and finish bound OpenViking asset publication', {
     sessionId: z.string(),
     revision: z.number().optional(),
     workspace: z.string().optional(),

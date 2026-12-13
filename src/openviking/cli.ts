@@ -20,6 +20,8 @@ export const openVikingHelp = [
   'evolve openviking status [--root <project>]',
   'evolve openviking sync --session <id> --actor <actor> --expected-orchestration-revision <n> [--request-id <id>]',
   'evolve openviking finish --session <id> --actor <actor> --expected-orchestration-revision <n> [--candidate-commit <sha>] [--request-id <id>]',
+  'evolve openviking abandon --session <id> --actor <actor> --expected-orchestration-revision <n> --confirm [--request-id <id>]',
+  'abandon permanently skips this pending publication only. Local work and future sync settings are preserved. No remote writes.',
   'evolve openviking memory share|unshare <local-memory-id> [--root <project>]',
   'evolve openviking knowledge preview [entries/<id> ...] [--root <project>]',
   'evolve openviking knowledge publish --approval <preview-sha256> [--root <project>]',
@@ -50,10 +52,15 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
     root: string, policy: string, 'project-id': string, host: string, session: string, actor: string,
     entry: string, runner: string, scenarios: string, apply: string, approval: string,
     'expected-orchestration-revision': string, 'request-id': string, 'candidate-commit': string,
-    enabled: string, 'failure-policy': string, instructions: { type: 'boolean' }, force: { type: 'boolean' },
+    enabled: string, 'failure-policy': string, instructions: { type: 'boolean' }, force: { type: 'boolean' }, confirm: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
   } });
   if (!action || values.help) { process.stdout.write(openVikingHelp + '\n'); return; }
+  if (action === 'abandon') {
+    const allowed = ['root', 'session', 'actor', 'expected-orchestration-revision', 'request-id', 'confirm', 'json'];
+    if (args.length || Object.keys(values).some(key => !allowed.includes(key))) throw new InputError(openVikingHelp);
+    if (!values.confirm) throw new InputError('OPENVIKING_CONFIRM_REQUIRED: 加上 --confirm 将永久放弃该会话的待发布任务，保留本地成果。');
+  } else if (values.confirm) throw new InputError(openVikingHelp);
   const root = resolve(values.root ?? '.');
   const print = (value: unknown) => { process.stdout.write(JSON.stringify(value, null, 2) + '\n'); };
   if (action === 'knowledge') {
@@ -118,17 +125,23 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
     if (!['share', 'unshare'].includes(args[0]) || args.length !== 2) throw new InputError(openVikingHelp);
     return print(selectMemory(root, requireText(args[1], 'local Memory ID'), args[0] as 'share' | 'unshare'));
   }
-  if (action !== 'sync' && action !== 'finish' || args.length) throw new InputError(openVikingHelp);
+  if (action !== 'sync' && action !== 'finish' && action !== 'abandon' || args.length) throw new InputError(openVikingHelp);
   const revision = Number(values['expected-orchestration-revision']);
   if (!/^\d+$/.test(values['expected-orchestration-revision'] ?? '') || !Number.isSafeInteger(revision)) throw new InputError('Supply a valid expected orchestration revision');
   const mutation: Mutation = { actor: workflowId(values.actor, 'actor'), revision, requestId: values['request-id'] };
   const id = workflowId(values.session, 'Session ID');
   const store = new WorkflowStore(root);
   try {
+    if (action === 'abandon') {
+      if (store.status(id).openviking?.project_id !== project.project_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
+      return print(store.recordAssetPublication(id, { state: 'abandoned' }, mutation));
+    }
     const result = action === 'sync' ? await prepareSession(root, store, id, mutation)
       : await finishSession(root, store, id, mutation, values['candidate-commit']);
     print(result);
   } catch (error) {
+    // 放弃失败后必须重新查看状态，不能给出带新版本的自动重试命令。
+    if (action === 'abandon') throw error;
     const status = store.status(id);
     print({ session_id: id, status: status.status, orchestration_revision: status.revision, openviking: status.openviking,
       recovery: ['evolve', 'openviking', action, '--root', root, '--session', id, '--actor', mutation.actor,
