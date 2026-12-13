@@ -13,7 +13,7 @@ import { defaultEvolutionPolicyPath } from '../openviking/policy.js';
 import { previewSkillPublication, publishSkillPublication } from '../openviking/skill-publication.js';
 import type { AssetBinding } from '../openviking/types.js';
 import { readEvolveSessions, workflowId } from '../workflow-runtime.js';
-import { runBundledOpenVikingFinish } from './cli-bridge.js';
+import { runBundledOpenVikingPublication } from './cli-bridge.js';
 import {
   chooseSkillTarget, migrateSkillDirectory, planSkillDirectoryMigration, runLocalInitPostSteps, skillDirectoryMigrationPreviewLines,
 } from './init.js';
@@ -21,7 +21,7 @@ import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init openviking';
 const progressKey = 'evolve-openviking';
-const usage = `/${commandName} [init [策略文件] | skills [--force] | finish <Session ID> | status | help]`;
+const usage = `/${commandName} [init [策略文件] | skills [--force] | finish <Session ID> | abandon <Session ID> | status | help]`;
 
 const phaseOrder: Record<PublishProgress['phase'], [number, number]> = {
   prepare: [1, 6],
@@ -112,6 +112,7 @@ function helpText() {
     `  /${commandName} init [策略]      指定已有演进策略文件进行初始化`,
     `  /${commandName} skills [--force] 预览并将本地已提交的 Skills 基线（目录迁移/随包升级）同步到远端`,
     `  /${commandName} finish <Session ID> 在主会话确认接手已完成 Session 的待发布任务`,
+    `  /${commandName} abandon <Session ID> 在主会话确认放弃本次待发布任务，保留本地成果`,
     `  /${commandName} status           查看当前项目的同步配置、远端版本与个人经验采集状态`,
     `  /${commandName} help             显示此帮助`,
     '',
@@ -336,7 +337,8 @@ async function handleSyncSkills(root: string, force: boolean, ctx: OmpCommandCon
   ctx.ui.notify(lines.join('\n'), 'info');
 }
 
-async function handleFinish(root: string, id: string, ctx: OmpCommandContext): Promise<void> {
+async function handlePublication(root: string, action: 'finish' | 'abandon', id: string, ctx: OmpCommandContext, generation: () => number): Promise<void> {
+  if (ctx.agent?.kind !== 'main') throw new InputError('请在 OMP 主会话中确认此操作。');
   const [session] = readEvolveSessions(root, id);
   const assets = session?.openviking;
   const publication = assets?.publication;
@@ -347,38 +349,51 @@ async function handleFinish(root: string, id: string, ctx: OmpCommandContext): P
     ctx.ui.notify(publication.release_id ? `Session ${id} 已发布：${publication.release_id}` : `Session ${id} 已收尾，无需发布。`, 'info');
     return;
   }
+  if (publication.state === 'abandoned') {
+    ctx.ui.notify(`Session ${id} 已放弃本次发布，本地成果已保留。`, 'info');
+    return;
+  }
+  const abandon = action === 'abandon';
+  if (abandon && publication.state !== 'pending') throw new InputError(`Session ${id} 当前为 ${publication.state}，只能放弃 pending 任务。`);
   const project = readProject(root);
-  if (!project || project.enabled === false || project.project_id !== assets.project_id) {
+  if (!project || project.project_id !== assets.project_id || !abandon && project.enabled === false) {
     throw new InputError(`Session ${id} 绑定的 OpenViking 项目未启用或不匹配。`);
   }
-  const connection = connectionConfig();
+  const epoch = generation();
   const hostSession = ctx.sessionManager.getSessionId();
   const hostLeaf = ctx.sessionManager.getLeafId();
-  const head = workflowHead(root);
-  if (!await ctx.ui.confirm('确认接手 OpenViking 发布？', [
+  const connection = abandon ? undefined : connectionConfig();
+  const head = abandon ? undefined : workflowHead(root);
+  if (!await ctx.ui.confirm(abandon ? '确认永久放弃本次 OpenViking 发布？' : '确认接手 OpenViking 发布？', [
     `项目：${root}`,
-    `服务：${connection.url}（账号 ${project.account_id} / 用户 ${project.user_id}）`,
+    ...(connection ? [`服务：${connection.url}（账号 ${project.account_id} / 用户 ${project.user_id}）`] : []),
     `项目 ID：${project.project_id}`,
     `Session：${id}（revision=${session.revision}）`,
     `固定版本：${assets.release_id}`,
-    '继续本次 Session 的资产收尾：按策略回放 Skill，并同步已审批 Wiki 与明确共享的记忆。取消不会写入。',
+    ...(publication.state === 'running' ? ['仅在确认原发布进程已中断后继续。'] : []),
+    abandon ? '保留本地成果和完成回执，不上传，不更改同步设置。此任务无法恢复，后续会话仍可同步相关内容。'
+      : '按项目策略回放 Skill，并同步已审批 Wiki 与明确共享的记忆。请先核对当前同步范围。',
   ].join('\n'))) {
-    ctx.ui.notify('已取消，未接手发布。', 'info');
+    ctx.ui.notify('已取消，未更改发布任务。', 'info');
     return;
   }
-  const current = connectionConfig();
-  if (ctx.agent?.kind === 'sub' || ctx.sessionManager.getSessionId() !== hostSession || ctx.sessionManager.getLeafId() !== hostLeaf ||
-      realpathSync(ctx.cwd) !== root || workflowHead(root) !== head || JSON.stringify(readProject(root)) !== JSON.stringify(project) ||
-      current.url !== connection.url || current.api_key !== connection.api_key) {
-    throw new InputError('会话、项目或连接已变更，请重新确认接手发布。');
+  const current = abandon ? undefined : connectionConfig();
+  if (generation() !== epoch || ctx.agent?.kind !== 'main' || !ctx.hasUI || ctx.sessionManager.getSessionId() !== hostSession ||
+      ctx.sessionManager.getLeafId() !== hostLeaf || realpathSync(ctx.cwd) !== root || JSON.stringify(readProject(root)) !== JSON.stringify(project) ||
+      !abandon && (workflowHead(root) !== head || current?.url !== connection?.url || current?.api_key !== connection?.api_key)) {
+    throw new InputError('会话、项目或连接已变更，请重新确认。');
   }
-  ctx.ui.setWorkingMessage?.(`正在接手 OpenViking 发布：${id}`);
+  ctx.ui.setWorkingMessage?.(`正在${abandon ? '放弃' : '接手'} OpenViking 发布：${id}`);
   try {
-    const result = await runBundledOpenVikingFinish(root, id, session.revision);
-    if (result.exit_code !== 0) throw new InputError(result.stderr.trim() || `Session ${id} 发布未完成。`);
+    const result = await runBundledOpenVikingPublication(root, action, id, session.revision);
+    if (result.exit_code !== 0) {
+      if (result.stderr.includes('REVISION_CONFLICT')) throw new InputError(`Session ${id} 已变更，请运行 /evolve-status 重新核对发布状态。`);
+      throw new InputError(result.stderr.trim() || `Session ${id} 操作未完成。`);
+    }
     const { openviking } = JSON.parse(result.stdout) as { openviking: AssetBinding };
     const finished = openviking.publication;
-    if (finished?.state === 'published') ctx.ui.notify(`Session ${id} 已发布：${finished.release_id}`, 'info');
+    if (finished?.state === 'abandoned') ctx.ui.notify(`Session ${id} 已放弃本次发布，本地成果已保留。`, 'info');
+    else if (finished?.state === 'published') ctx.ui.notify(`Session ${id} 已发布：${finished.release_id}`, 'info');
     else if (finished?.state === 'no_change') ctx.ui.notify(`Session ${id} 已收尾，无需发布。`, 'info');
     else throw new InputError(finished?.error ?? `Session ${id} 发布未完成。`);
   } finally {
@@ -386,7 +401,7 @@ async function handleFinish(root: string, id: string, ctx: OmpCommandContext): P
   }
 }
 
-export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext): Promise<void> {
+export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, generation: () => number): Promise<void> {
   if (ctx.agent && ctx.agent.kind !== 'main') return;
   if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行此命令，或使用 evolve openviking CLI');
   try {
@@ -406,9 +421,9 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext):
       await handleSyncSkills(root, Boolean(rest), ctx);
       return;
     }
-    const finish = /^finish\s+(\S+)$/.exec(input);
-    if (finish) {
-      await handleFinish(root, workflowId(finish[1], 'Session ID'), ctx);
+    const publication = /^(finish|abandon)\s+(\S+)$/.exec(input);
+    if (publication) {
+      await handlePublication(root, publication[1] === 'finish' ? 'finish' : 'abandon', workflowId(publication[2], 'Session ID'), ctx, generation);
       return;
     }
     const match = /^(?:init(?:\s+(.+))?)?$/.exec(input);

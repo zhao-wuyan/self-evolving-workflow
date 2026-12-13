@@ -22,8 +22,13 @@ function sessionSummary(root: string) {
   const lines = [''];
   for (const session of sessions) {
     if (session.status !== 'open') {
-      if (session.openviking?.publication?.state === 'pending') {
-        lines.push(`${session.id}：OpenViking 待发布 · /evolve-init openviking finish ${session.id}`);
+      const state = session.openviking?.publication?.state;
+      if (state === 'pending') {
+        lines.push(`${session.id}：OpenViking 待发布（revision=${session.revision}）`,
+          `  接手发布：/evolve-init openviking finish ${session.id}`,
+          `  保留本地，放弃本次发布：/evolve-init openviking abandon ${session.id}`);
+      } else if (state === 'running') {
+        lines.push(`${session.id}：OpenViking 发布中，请等待。确认中断后恢复：/evolve-init openviking finish ${session.id}`);
       }
       continue;
     }

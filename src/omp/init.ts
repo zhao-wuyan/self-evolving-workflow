@@ -35,7 +35,7 @@ import { manageSkillLinkHooks } from '../install/link-hooks.js';
 import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init';
-const usage = `/${commandName} [update [宿主] [--force] | openviking [init|skills|finish|status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+const usage = `/${commandName} [update [宿主] [--force] | openviking [init|skills|finish|abandon|status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
 
 const topCompletions = [
   { value: 'update', label: 'update [宿主] [--force]', description: '预览并更新当前项目已安装的 Skills、Agents 与受管引导' },
@@ -50,6 +50,7 @@ const openvikingCompletions = [
   { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步（默认）' },
   { value: 'openviking skills', label: 'skills [--force]', description: '预览并同步本地 Skills 基线（目录迁移/升级）到远端 OpenViking' },
   { value: 'openviking finish', label: 'finish <Session ID>', description: '确认接手已完成 Session 的待发布任务' },
+  { value: 'openviking abandon', label: 'abandon <Session ID>', description: '保留本地成果，确认放弃本次待发布任务' },
   { value: 'openviking status', label: 'status', description: '查看 OpenViking 连接与远端资产状态' },
 ] as const;
 
@@ -623,7 +624,7 @@ function completionsFor(prefix: string) {
   return topCompletions.filter(item => item.value.startsWith(trimmed));
 }
 
-export function registerOmpInit(api: OmpExtensionApi) {
+export function registerOmpInit(api: OmpExtensionApi, generation: () => number) {
   api.registerCommand(commandName, {
     description: '项目初始化、更新与接入总入口（本地初始化、update、openviking、ignore、link、migrate）',
     getArgumentCompletions: completionsFor,
@@ -638,7 +639,7 @@ export function registerOmpInit(api: OmpExtensionApi) {
             '',
             '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
             '  /evolve-init update [宿主] [--force]          预览并更新当前项目已安装的 Skills 与 Agents',
-            '  /evolve-init openviking [init|skills|finish|status] 初始化、同步基线、接手发布或查看状态',
+            '  /evolve-init openviking [init|skills|finish|abandon|status] 初始化、同步基线、接手或放弃发布、查看状态',
             '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
             '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
             '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',
@@ -650,7 +651,7 @@ export function registerOmpInit(api: OmpExtensionApi) {
           return;
         }
         if (input === 'openviking' || input.startsWith('openviking ')) {
-          await handleOmpOpenViking(input.slice('openviking'.length), ctx);
+          await handleOmpOpenViking(input.slice('openviking'.length), ctx, generation);
           return;
         }
         if (input === 'ignore' || input.startsWith('ignore ')) {

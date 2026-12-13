@@ -58,11 +58,11 @@ function latestAssociation(ctx: OmpContext, store: WorkflowStore): HostKnowledge
 }
 
 export default function ompExtension(api: OmpExtensionApi) {
-  registerOmpInit(api);
+  let generation = 0;
+  registerOmpInit(api, () => generation);
   registerOmpStatus(api);
   registerOmpExperience(api);
 
-  let generation = 0;
   let active: { root: string; session: string } | undefined;
   let queue: Promise<void> = Promise.resolve();
   let lease: SourceLease | undefined;

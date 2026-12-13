@@ -770,6 +770,99 @@ test('OMP main session confirms and resumes deferred OpenViking publication with
   assert.equal(f.open('after-handoff', 'sample').openviking.release_id, publication.release_id);
 });
 
+test('OMP abandon requires a current main-session confirmation and works offline without changing future sync', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  const base = await seed(f);
+  const id = 'studio-pending';
+  const command = `openviking abandon ${id}`;
+  f.open(id, 'sample');
+  completeSample(f, id);
+  const store = new WorkflowStore(f.root);
+  f.dispose(() => store.close());
+  const completed = store.completeSession(id, { actor: 'evolve-studio', revision: store.status(id).revision });
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  let output;
+  let response = 'cancel';
+  let prompts = 0;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = { message, level }; },
+    async confirm(title, body) {
+      prompts++;
+      assert.match(title, /永久放弃/);
+      assert.ok(body.includes(id) && body.includes(base.head.release_id) && body.includes(`revision=${completed.orchestration_revision}`));
+      assert.match(body, /保留本地成果.*不上传/);
+      if (response === 'switch') await h.event('session_switch');
+      if (response === 'branch') h.state.entries.push({ id: randomUUID() });
+      return response !== 'cancel';
+    },
+  } });
+  await h.event('session_start');
+  const init = h.commands['evolve-init'];
+  await h.commands['evolve-status'].handler('', ctx);
+  assert.ok(output.message.includes(`/evolve-init ${command}`));
+  ctx.agent.kind = 'sub';
+  await init.handler(command, ctx);
+  assert.equal(prompts, 0);
+  ctx.agent.kind = 'main';
+  await assert.rejects(h.call('workflow', { argv: ['openviking', 'abandon', ...f.fence(id), '--confirm'] }), /may only manage OpenViking policy/);
+  f.evolve('openviking', 'config', '--enabled', 'false');
+  withEnv(t, { EVOLVE_OPENVIKING_CONFIG: join(f.root, 'absent.conf') });
+  const count = (await server.inspect()).calls.length;
+  for (response of ['cancel', 'switch', 'branch']) {
+    await init.handler(command, ctx);
+    assert.match(output.message, response === 'cancel' ? /已取消/ : /已变更/);
+    assert.equal(store.status(id).openviking.publication.state, 'pending');
+  }
+  response = 'approve';
+  await init.handler(command, ctx);
+  assert.equal(output.level, 'info', output.message);
+  assert.equal(store.status(id).openviking.publication.state, 'abandoned');
+  assert.equal(f.evolve('openviking', 'config').project.enabled, false);
+  await init.handler(`openviking finish ${id}`, ctx);
+  assert.match(output.message, /已放弃/);
+  assert.equal(prompts, 4);
+  assert.equal((await server.inspect()).calls.length, count);
+  f.evolve('openviking', 'config', '--enabled', 'true');
+  assert.equal(f.open('after-local', 'sample').openviking.release_id, base.head.release_id);
+});
+
+test('OMP stale abandon confirmation cannot interrupt a newly claimed publication', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  await seed(f);
+  const id = 'claimed-by-cli';
+  f.open(id, 'sample');
+  completeSample(f, id);
+  const store = new WorkflowStore(f.root);
+  f.dispose(() => store.close());
+  const completed = store.completeSession(id, { actor: 'evolve-studio', revision: store.status(id).revision });
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  let output;
+  let prompts = 0;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message, level) { output = { message, level }; },
+    async confirm() {
+      prompts++;
+      store.recordAssetPublication(id, { state: 'running' }, { actor: 'publisher', revision: completed.orchestration_revision });
+      return true;
+    },
+  } });
+  await h.event('session_start');
+  const abandon = () => h.commands['evolve-init'].handler(`openviking abandon ${id}`, ctx);
+  await abandon();
+  assert.equal(output.level, 'error');
+  assert.match(output.message, /已变更.*evolve-status/);
+  await abandon();
+  assert.equal(prompts, 1);
+  assert.equal(store.status(id).openviking.publication.state, 'running');
+  await h.commands['evolve-status'].handler('', ctx);
+  assert.match(output.message, /发布中/);
+  assert.doesNotMatch(output.message, /abandon/);
+});
+
 test('OMP ignore migrates old directory rules without exposing runtime data', async t => {
   const f = fixture('evolve-omp-ignore-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
