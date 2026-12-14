@@ -79,6 +79,8 @@ export function projectKnowledgeHit(hit: KnowledgeRecord, options: CompactHitOpt
     ...(hit.confidence === 'contested' || hit.confidence === 'low' ? { confidence: hit.confidence } : {}),
     ...(hit.conflictsWith?.length ? { conflictsWith: hit.conflictsWith } : {}),
     ...(hit.scene ? { scene: hit.scene } : {}),
+    ...(hit.occurredAt ? { occurredAt: hit.occurredAt } : {}),
+    ...(hit.validUntil ? { validUntil: hit.validUntil } : {}),
     ...(hit.categories?.length ? { categories: hit.categories } : {}),
     ...(nonTrivialScope ? { entryScope: nonTrivialScope } : {}),
     ...(hit.path && hit.path !== expectedPath ? { path: hit.path } : {}),
@@ -131,6 +133,7 @@ export interface RawCodeGraphItem {
 export function projectCodeGraphItem(item: RawCodeGraphItem, allIds: readonly string[], idx?: number) {
   const { node } = item;
   return {
+    ...(item.edge === undefined ? {} : { edge: item.edge }),
     ...(idx === undefined ? {} : { idx }),
     node: {
       id: shortenEntityId(node.id, allIds),
@@ -188,8 +191,23 @@ export function formatUnifiedContextJson(result: UnifiedContextResults, options:
       projectKnowledgeHit(item, { idx: indexOf(item.kind, item.id), omitKind: true, allIds })),
     episodic: result.episodic.map(item =>
       projectKnowledgeHit(item, { idx: indexOf(item.kind, item.id), omitKind: true, allIds })),
+    ...(result.observations?.length ? {
+      observations: result.observations.map(obs => ({
+        id: obs.id,
+        topic: obs.topic,
+        title: obs.title,
+        proof_count: obs.proof_count,
+        confidence: obs.confidence,
+        ...(obs.has_conflicts ? { has_conflicts: true } : {}),
+        scope: obs.scope,
+        source_memory_ids: obs.source_memory_ids.map(mid => shortenEntityId(mid, allIds)),
+        ...(obs.entities.length ? { entities: obs.entities } : {}),
+        summary: obs.summary,
+      })),
+    } : {}),
     code: result.code.map(item =>
       projectCodeHit(item, { idx: indexOf('code', item.id), omitKind: true, allIds })),
+    ...(result.context_budget ? { context_budget: result.context_budget } : {}),
   };
 }
 
@@ -282,6 +300,14 @@ export function renderUnifiedContextCompact(
   renderKnowledgeSection('references', result.references as Array<Record<string, unknown>>);
   renderKnowledgeSection('episodic', result.episodic as Array<Record<string, unknown>>);
 
+  if ('observations' in result && Array.isArray(result.observations) && result.observations.length) {
+    lines.push('', `[observations] (${result.observations.length})`);
+    for (const obs of result.observations as Array<Record<string, unknown>>) {
+      const badge = obs.has_conflicts ? '[CONTESTED]' : `[PROOF:${obs.proof_count ?? 0}]`;
+      lines.push(`- ${badge} ${obs.id} | ${obs.scope} | topic: ${obs.topic}\n    ${String(obs.summary ?? '').replace(/\s+/g, ' ').trim()}`);
+    }
+  }
+
   if (result.code.length) {
     lines.push('', `[code] (${result.code.length})`);
     for (const item of result.code as Array<Record<string, unknown>>) {
@@ -290,6 +316,10 @@ export function renderUnifiedContextCompact(
       const meta = [item.id, loc, item.title].filter(Boolean).join(' | ');
       lines.push(formatLineText(`${marker} ${meta}`, item as { content?: string; snippet?: string; truncated?: boolean }));
     }
+  }
+  if ('context_budget' in result && result.context_budget && typeof result.context_budget === 'object') {
+    const budget = result.context_budget as { used_chars?: number; budget_chars?: number; truncated?: boolean };
+    lines.push('', `budget: ${budget.used_chars ?? 0}/${budget.budget_chars ?? 0} chars${budget.truncated ? ' (truncated)' : ''}`);
   }
   return lines.join('\n') + '\n';
 }
@@ -358,6 +388,7 @@ export function renderCodeSearchCompact(payload: {
     const loc = node.filePath ? `${node.filePath}:${node.startLine}-${node.endLine}` : undefined;
     const meta = [node.id, node.kind, loc, node.qualifiedName ?? node.name].filter(Boolean).join(' | ');
     lines.push(`${marker} ${meta}${node.signature ? `\n    ${node.signature}` : ''}`);
+    if (item.edge !== undefined) lines.push(`    edge: ${JSON.stringify(item.edge)}`);
   }
   return lines.join('\n') + '\n';
 }
@@ -368,6 +399,7 @@ export function renderKbGetCompact(value: unknown): string {
     ? (value as { results: Array<Record<string, unknown>> }).results
     : [value as Record<string, unknown>];
   return items.map(item => {
+    if (item.not_found) return `[${item.id ?? 'unknown'}] (not found)`;
     const header = [
       conflictBadge(item), item.id, item.kind, item.type,
       item.topic ? `topic: ${item.topic}` : undefined,
@@ -382,7 +414,31 @@ export function renderKbGetCompact(value: unknown): string {
           return `  - ${m.memberId} [${m.state}${rec?.tier ? `/${rec.tier}` : ''}]: ${preview}`;
         }).join('\n')
       : '';
-    return `[${header}]${loc}${sources}\n${item.content ?? ''}${members}`;
+    const sourceMessages = Array.isArray(item.source_messages) && item.source_messages.length
+      ? '\nsource_messages:\n' + (item.source_messages as Array<Record<string, unknown>>).map(m => {
+          const preview = typeof m.content === 'string' ? `: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 120)}` : '';
+          return `  - ${m.id}${m.role ? ` (${m.role})` : m.kind ? ` (${m.kind})` : ''}${preview}`;
+        }).join('\n')
+      : '';
+    const history = Array.isArray(item.history) && item.history.length
+      ? '\nhistory:\n' + (item.history as Array<Record<string, unknown>>).map(h => {
+          const preview = String(h.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          return `  - v${h.version ?? '?'} (${h.archivedAt ?? h.updatedAt ?? ''}): ${preview}`;
+        }).join('\n')
+      : '';
+    let lineageText = '';
+    if (item.lineage && typeof item.lineage === 'object') {
+      const lin = item.lineage as Record<string, unknown>;
+      const relLines: string[] = [];
+      for (const [k, v] of Object.entries(lin)) {
+        if (k === 'id' || !Array.isArray(v) || v.length === 0) continue;
+        const targets = (v as Array<Record<string, unknown>>).map(e =>
+          String(e.conflict_id ?? (e.from_id === lin.id ? e.to_id : e.from_id) ?? e.id ?? '')).filter(Boolean);
+        if (targets.length) relLines.push(`  - ${k}: ${targets.join(', ')}`);
+      }
+      if (relLines.length) lineageText = '\nlineage:\n' + relLines.join('\n');
+    }
+    return `[${header}]${loc}${sources}\n${item.content ?? ''}${members}${sourceMessages}${history}${lineageText}`;
   }).join('\n---\n') + '\n';
 }
 

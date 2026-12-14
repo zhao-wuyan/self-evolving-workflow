@@ -8,12 +8,14 @@ import {
   evolveDir, InputError, LEGACY_AGENT_MEMORY_DIR, NotFoundError, RM_RETRY_OPTIONS, openDb,
   removeTempPath, renameWithRetry, requireText, resolveEvolveStorage, stripBom, transaction,
 } from './common.js';
-import { recordLineageEdge, resolveConflictsForTargets, upsertConflict } from './knowledge-telemetry.js';
+import { normalizeLineageRef, recordLineageEdge, resolveConflictsForTargets, upsertConflict } from './knowledge-telemetry.js';
+import { findHeuristicConflicts, type ConflictMatch } from './knowledge-conflict.js';
 import { parseFrontmatter } from './upstream/frontmatter.js';
 import { unionSources } from './upstream/merge.js';
 import { readWikiEntryMetadata } from './wiki-entry.js';
 import type { WikiIndexTarget } from './wiki-pages.js';
 import type { WikiApproval } from './openviking/types.js';
+import { readWikiPages, type WikiIndexTarget } from './wiki-pages.js';
 
 type Operation = 'create' | 'update' | 'promote' | 'retire';
 type State = 'pending' | 'applying' | 'applied';
@@ -88,7 +90,7 @@ function openChanges(wiki: WikiIndexTarget) {
   }
 }
 
-function preview(id: string, change: Change, state: State, appliedAt?: unknown) {
+function preview(id: string, change: Change, state: State, appliedAt?: unknown, warnings?: string[]) {
   return {
     id, entry: change.entry, operation: change.operation, state, sources: change.sources,
     baseline_sha256: change.before === null ? null : hash(change.before),
@@ -96,7 +98,47 @@ function preview(id: string, change: Change, state: State, appliedAt?: unknown) 
     ...(change.candidate ? { candidate: change.candidate } : {}),
     ...(change.review ? { review: change.review } : {}),
     ...(typeof appliedAt === 'string' ? { applied_at: appliedAt } : {}),
+    ...(warnings?.length ? { warnings } : {}),
   };
+}
+
+function unionLineageField(existing: unknown, incoming: unknown, field: string, path: string): string[] {
+  if (!Array.isArray(incoming) || incoming.some(item => typeof item !== 'string' || !item.trim())) {
+    throw new InputError(`Wiki entry ${path} requires a list of strings in ${field}`);
+  }
+  const base = Array.isArray(existing)
+    ? existing.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim())
+    : [];
+  return [...new Set([...base, ...incoming.map(item => item.trim())])];
+}
+
+function collectPromotionWarnings(
+  operation: Operation,
+  sources: readonly string[],
+  metadata?: { promotedFrom?: string[]; mergedFrom?: string[]; supersedes?: string[] },
+): string[] {
+  if (operation === 'retire') return [];
+  const coveredMemoryIds = new Set<string>();
+  for (const list of [metadata?.promotedFrom, metadata?.mergedFrom, metadata?.supersedes]) {
+    for (const raw of list ?? []) {
+      const ref = normalizeLineageRef(raw);
+      if (ref.kind === 'memory') coveredMemoryIds.add(ref.id);
+    }
+  }
+  const missingMemoryRefs: string[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const match = /^(?:memory|episodic):(.+)$/.exec(source.trim());
+    if (!match) continue;
+    const memId = match[1]!.trim().replace(/@\d+$/, '');
+    if (!memId || coveredMemoryIds.has(memId) || seen.has(memId)) continue;
+    seen.add(memId);
+    missingMemoryRefs.push(`memory:${memId}`);
+  }
+  if (!missingMemoryRefs.length) return [];
+  return [
+    `Evidence references ${missingMemoryRefs.join(', ')} without promoted_from; if this change absorbs or promotes episodic memory (including updating/merging into an existing Wiki entry), include promoted_from: ${JSON.stringify(missingMemoryRefs)} so promotes_to lineage is recorded and analytics clears promotion_candidates.`,
+  ];
 }
 
 function readChange(id: string, row: StoredChange): { change: Change; state: State; appliedAt: unknown } {
@@ -172,9 +214,89 @@ function parseDraft(value: unknown): ChangeDraft {
   };
 }
 
-export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidence: readonly string[], candidate?: {
-  closeout: string; id: string; sources: readonly string[]; related: string[];
-}) {
+export interface WikiChangeCandidate {
+  closeout: string;
+  id: string;
+  sources: readonly string[];
+  related: string[];
+}
+
+/**
+ * 统一对受治理 Wiki 提案（create / update / promote）执行启发式冲突检测并记录到 wiki.root 对应的遥测账本。
+ * 自动排除自身、supersedes 与 merged_from 目标，并跳过已 applied 幂等重放与 retire 提案。
+ */
+export function detectAndRecordWikiProposalConflicts(
+  wiki: WikiIndexTarget,
+  proposed: {
+    operation: Operation;
+    entry: string;
+    state: State;
+    sources: readonly string[];
+    after: string;
+  },
+  options: {
+    detectedBy: 'kb_add' | 'wiki_change';
+    scope?: 'project' | 'global';
+    maxResults?: number;
+  },
+): ConflictMatch[] {
+  if (proposed.state !== 'pending' || proposed.operation === 'retire') return [];
+  const wikiDir = join(wiki.root, 'wiki');
+  if (!existsSync(wikiDir)) return [];
+  const parsed = parseFrontmatter(proposed.after);
+  const rel = `wiki/${proposed.entry}.md`;
+  let meta: ReturnType<typeof readWikiEntryMetadata>;
+  try {
+    meta = readWikiEntryMetadata(rel, { ...parsed.frontmatter, type: parsed.frontmatter.type ?? 'other' }, parsed.body);
+  } catch {
+    return [];
+  }
+  if (!meta) return [];
+  const excludedIds = new Set<string>([proposed.entry]);
+  for (const ref of [...(meta.supersedes ?? []), ...(meta.mergedFrom ?? [])]) {
+    const normalized = normalizeLineageRef(ref);
+    if (normalized.kind === 'wiki') excludedIds.add(normalized.id);
+  }
+  const activeWiki = readWikiPages(wiki.root).filter(
+    page => page.entry?.status === 'active' && !excludedIds.has(page.id),
+  );
+  if (!activeWiki.length) return [];
+  const conflicts = findHeuristicConflicts(
+    {
+      id: proposed.entry,
+      title: typeof parsed.frontmatter.title === 'string' ? parsed.frontmatter.title : undefined,
+      content: parsed.body,
+      scope: meta.scope,
+    },
+    activeWiki.map(page => ({
+      id: page.id,
+      title: page.title,
+      content: page.body,
+      scope: page.entry?.scope,
+      sources: page.sources,
+    })),
+    { maxResults: options.maxResults ?? 5 },
+  ).filter(item => item.relation === 'conflict');
+  if (!conflicts.length) return [];
+  const layerScope = options.scope ?? (resolve(wiki.root) === resolve(evolveDir(homedir())) ? 'global' : 'project');
+  for (const conflict of conflicts) {
+    upsertConflict(wiki.root, {
+      leftId: proposed.entry,
+      rightId: conflict.id,
+      leftKind: 'wiki',
+      rightKind: 'wiki',
+      scope: layerScope,
+      relation: conflict.relation,
+      reason: conflict.reason,
+      score: conflict.score,
+      detectedBy: options.detectedBy,
+      evidence: [...proposed.sources, ...(conflict.sources ?? [])],
+    });
+  }
+  return conflicts;
+}
+
+export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidence: readonly string[], candidate?: WikiChangeCandidate) {
   const draft = parseDraft(value);
   const related = candidate?.related ?? [];
   const request = object(value, 'Wiki change request');
@@ -235,13 +357,20 @@ export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidenc
         ...(draft.keywords !== undefined ? { keywords: draft.keywords } : {}),
         ...(draft.confidence !== undefined ? { confidence: draft.confidence } : {}),
         ...(draft.conflicts_with !== undefined ? { conflicts_with: draft.conflicts_with } : {}),
-        ...(draft.supersedes !== undefined ? { supersedes: draft.supersedes } : {}),
+        ...(draft.supersedes !== undefined
+          ? { supersedes: unionLineageField(operation === 'create' ? undefined : original.frontmatter.supersedes, draft.supersedes, 'supersedes', rel) }
+          : {}),
         ...(draft.superseded_by !== undefined ? { superseded_by: draft.superseded_by } : {}),
-        ...(draft.promoted_from !== undefined ? { promoted_from: draft.promoted_from } : {}),
-        ...(draft.merged_from !== undefined ? { merged_from: draft.merged_from } : {}),
+        ...(draft.promoted_from !== undefined
+          ? { promoted_from: unionLineageField(operation === 'create' ? undefined : original.frontmatter.promoted_from, draft.promoted_from, 'promoted_from', rel) }
+          : {}),
+        ...(draft.merged_from !== undefined
+          ? { merged_from: unionLineageField(operation === 'create' ? undefined : original.frontmatter.merged_from, draft.merged_from, 'merged_from', rel) }
+          : {}),
         sources: unionSources(operation === 'create' ? [] : original.frontmatter.sources ?? [], sources),
       };
-      readWikiEntryMetadata(rel, { type: 'other', ...metadata }, body);
+      const validatedMeta = readWikiEntryMetadata(rel, { type: 'other', ...metadata }, body);
+      const warnings = collectPromotionWarnings(operation, sources, validatedMeta);
       const after = `---\n${stringify(metadata)}---\n${body}`;
       const change: Change = {
         operation, entry: draft.entry, before: operation === 'create' ? null : before, after, sources,
@@ -249,6 +378,22 @@ export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidenc
         ...(decision ? { review: decision } : {}),
       };
       return saveChange(wiki, db, change, before);
+      const payload = JSON.stringify(change);
+      const id = hash(payload);
+      const previous = db.prepare('SELECT * FROM wiki_changes WHERE id = ?').get(id);
+      if (previous) {
+        const existing = readChange(id, previous);
+        return preview(id, existing.change, existing.state, existing.appliedAt, warnings);
+      }
+      if (operation === 'create' && before !== null && before !== after) {
+        throw new InputError(`Wiki entry already exists: ${draft.entry}`);
+      }
+      if (operation !== 'create' && before === after) throw new InputError('Wiki change has no effect');
+      if (operation !== 'retire') assertUniqueContent(wiki, draft.entry, after);
+      db.prepare('INSERT INTO wiki_changes VALUES (?, ?, ?, ?, ?, NULL)').run(
+        id, change.entry, payload, 'pending', new Date().toISOString(),
+      );
+      return preview(id, change, 'pending', undefined, warnings);
     });
   } finally {
     db.close();
@@ -354,12 +499,15 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
   const rationale = change.review?.rationale;
 
   if (meta?.supersedes?.length) {
+    const resolvedTargets: string[] = [];
     for (const target of meta.supersedes) {
+      const ref = normalizeLineageRef(target);
+      resolvedTargets.push(ref.id);
       recordLineageEdge(root, {
         fromId: change.entry,
         fromKind: 'wiki',
-        toId: target,
-        toKind: target.startsWith('entries/') ? 'wiki' : 'memory',
+        toId: ref.id,
+        toKind: ref.kind,
         relation: 'supersedes',
         scope,
         changeId,
@@ -369,7 +517,7 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
       });
     }
     resolveConflictsForTargets(root, {
-      entryIds: meta.supersedes,
+      entryIds: [...meta.supersedes, ...resolvedTargets],
       status: 'resolved_superseded',
       changeId,
       rationale: rationale ?? `Superseded by ${change.entry}`,
@@ -377,9 +525,10 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
     });
   }
   if (meta?.supersededBy) {
+    const ref = normalizeLineageRef(meta.supersededBy);
     recordLineageEdge(root, {
-      fromId: meta.supersededBy,
-      fromKind: meta.supersededBy.startsWith('entries/') ? 'wiki' : 'memory',
+      fromId: ref.id,
+      fromKind: ref.kind,
       toId: change.entry,
       toKind: 'wiki',
       relation: 'supersedes',
@@ -391,12 +540,15 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
     });
   }
   if (meta?.mergedFrom?.length) {
+    const resolvedTargets: string[] = [];
     for (const target of meta.mergedFrom) {
+      const ref = normalizeLineageRef(target);
+      resolvedTargets.push(ref.id);
       recordLineageEdge(root, {
         fromId: change.entry,
         fromKind: 'wiki',
-        toId: target,
-        toKind: target.startsWith('entries/') ? 'wiki' : 'memory',
+        toId: ref.id,
+        toKind: ref.kind,
         relation: 'merges',
         scope,
         changeId,
@@ -406,7 +558,7 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
       });
     }
     resolveConflictsForTargets(root, {
-      entryIds: meta.mergedFrom,
+      entryIds: [...meta.mergedFrom, ...resolvedTargets],
       status: 'resolved_merged',
       changeId,
       rationale: rationale ?? `Merged into ${change.entry}`,
@@ -415,11 +567,10 @@ function recordAppliedWikiChangeTelemetry(root: string, changeId: string, change
   }
   if (meta?.promotedFrom?.length) {
     for (const raw of meta.promotedFrom) {
-      const fromKind = raw.startsWith('entries/') ? 'wiki' : 'memory';
-      const fromId = raw.replace(/^(?:memory|episodic):/, '');
+      const ref = normalizeLineageRef(raw);
       recordLineageEdge(root, {
-        fromId,
-        fromKind,
+        fromId: ref.id,
+        fromKind: ref.kind,
         toId: change.entry,
         toKind: 'wiki',
         relation: 'promotes_to',

@@ -9,7 +9,8 @@ export type AgentMemoryPromptKind =
   | 'wiki-generate'
   | 'wiki-merge'
   | 'wiki-append'
-  | 'fuzzy-consolidate';
+  | 'fuzzy-consolidate'
+  | 'living-observation';
 
 export interface AgentMemoryPrompt {
   kind: AgentMemoryPromptKind;
@@ -28,6 +29,7 @@ const labels: Record<AgentMemoryPromptKind, string> = {
   'wiki-merge': 'merge-rewrite',
   'wiki-append': 'merge-append',
   'fuzzy-consolidate': 'fuzzy-consolidate',
+  'living-observation': 'living-observation',
 };
 
 const sharedContract = [
@@ -95,5 +97,14 @@ export function buildFuzzyConsolidatePrompt(): AgentMemoryPrompt {
     'If any supplied memories genuinely contradict each other under overlapping conditions, list their exact IDs in conflict_ids instead of blending conflicting claims.',
     'Return ONLY a JSON object with this exact shape: {"topic":"short-topic-slug-or-name","tags":["tag1","tag2"],"summary":"concise multi-fact outline preserving key anchors","conflict_ids":["optional conflicting memory ID"]}.',
     'Keep topic concise (2-5 words or kebab-case), tags up to 6 lowercase keywords, and summary under 600 characters in the primary language of the supplied memories.',
+  ].join('\n'));
+}
+
+export function buildLivingObservationPrompt(): AgentMemoryPrompt {
+  return createAgentMemoryPrompt('living-observation', [
+    'Synthesize a group of active, related episodic memories on a recurring hot topic into a living advisory observation brief.',
+    'Preserve exact technical anchors (file paths, symbols, error codes, commands, dates) and distinguish objective facts from verified fixes or unresolved issues.',
+    'If memories conflict or evolved over time, explicitly note the chronological evolution instead of silently blending contradictory claims.',
+    'Return ONLY a JSON object with this exact shape: {"title":"concise topic title","summary":"clear evidence-backed synthesis under 700 chars"}',
   ].join('\n'));
 }

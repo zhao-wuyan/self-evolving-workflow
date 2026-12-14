@@ -148,6 +148,11 @@ test('Codex Stop extracts project chat incrementally and historical sync shares 
   await writeFile(transcript, meta('live', cwd) + event('task_started') +
     message('developer', 'INJECTED_CONFIGURATION') + message('assistant', 'UNFINISHED_COMMENT', 'commentary') +
     message('user', '<recommended_plugins>INJECTED_PLUGIN_RECOMMENDATIONS</recommended_plugins>') +
+    message('user', '# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Codex Code Guidelines\nINJECTED_AGENTS_WRONG_INSTEAD_ROOT_CAUSE_规范约束\n</INSTRUCTIONS>') +
+    message('user', '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nThese AGENTS.md instructions replace all previously provided AGENTS.md instructions. INJECTED_REPLACED_AGENTS_WRONG\n</INSTRUCTIONS>') +
+    message('user', '<permissions instructions>INJECTED_PERMISSIONS_WRONG</permissions instructions>') +
+    message('user', '<collaboration_mode>INJECTED_COLLABORATION_MODE</collaboration_mode>') +
+    message('user', '<skills_instructions>INJECTED_SKILLS_INSTRUCTIONS</skills_instructions>') +
     row('response_item', { type: 'function_call_output', output: 'PRIVATE_TOOL_OUTPUT' }) +
     message('user', codexFact) + reply.slice(0, -5));
   await hook();
@@ -159,7 +164,11 @@ test('Codex Stop extracts project chat incrementally and historical sync shares 
   await hook();
   await hook();
   assert.equal(requests.length, 1);
-  assert.doesNotMatch(requests[0], /INJECTED_CONFIGURATION|INJECTED_PLUGIN_RECOMMENDATIONS|UNFINISHED_COMMENT|PRIVATE_TOOL_OUTPUT/);
+  assert.doesNotMatch(
+    requests[0],
+    /INJECTED_CONFIGURATION|INJECTED_PLUGIN_RECOMMENDATIONS|INJECTED_AGENTS_|INJECTED_REPLACED_AGENTS|INJECTED_PERMISSIONS|INJECTED_COLLABORATION|INJECTED_SKILLS|UNFINISHED_COMMENT|PRIVATE_TOOL_OUTPUT/,
+  );
+  assert.deepEqual((await invoke(['kb', 'reminders'])).reminders, []);
   const first = await assertExactSource(invoke, { host: 'codex', session: 'live', path: transcript, content: codexFact, scope: 'turn' });
   assert.equal(first.content, codexFact);
   assert.match(first.sources[0], /^codex:live:\d+$/);

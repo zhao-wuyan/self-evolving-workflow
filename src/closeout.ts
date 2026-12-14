@@ -90,13 +90,43 @@ type SkillCompletionStatus = 'succeeded' | 'failed' | 'cancelled';
 const terminalStatuses = new Set<unknown>(['succeeded', 'failed', 'cancelled']);
 const maintenanceSkills = new Set(['ew-knowledge', 'workflow-closeout', 'workflow-evolve']);
 
+export const CANDIDATE_ROUTES = ['wiki', 'skill-addition', 'skill-design', 'deterministic-check', 'dismissed'] as const;
+export type CandidateRoute = (typeof CANDIDATE_ROUTES)[number];
+export const CANDIDATE_ROUTE_STATUSES = ['routed', 'applied', 'rolled_back', 'dismissed'] as const;
+export type CandidateRouteStatus = (typeof CANDIDATE_ROUTE_STATUSES)[number];
+const CANDIDATE_ROUTE_SET = new Set<string>(CANDIDATE_ROUTES);
+const CANDIDATE_ROUTE_STATUS_SET = new Set<string>(CANDIDATE_ROUTE_STATUSES);
+const CANDIDATE_HASH_RE = /^[a-f0-9]{64}$/;
+
 export interface CandidateRouteState {
-  route: 'wiki' | 'skill-addition' | 'skill-design' | 'deterministic-check';
-  status: 'routed' | 'applied' | 'rolled_back';
+  route: CandidateRoute;
+  status: CandidateRouteStatus;
   skill_id?: string;
   design_task_id?: string;
   design_receipt_id?: string;
+  reason?: string;
   updated_at: string;
+}
+
+export function parseCandidateRoute(value: unknown): CandidateRoute {
+  if (typeof value !== 'string' || !CANDIDATE_ROUTE_SET.has(value)) {
+    throw new InputError(`Invalid candidate route (expected ${CANDIDATE_ROUTES.join(', ')})`);
+  }
+  return value as CandidateRoute;
+}
+
+export function parseCandidateRouteStatus(value: unknown): CandidateRouteStatus {
+  if (typeof value !== 'string' || !CANDIDATE_ROUTE_STATUS_SET.has(value)) {
+    throw new InputError(`Invalid candidate route status (expected ${CANDIDATE_ROUTE_STATUSES.join(', ')})`);
+  }
+  return value as CandidateRouteStatus;
+}
+
+function normalizeOptionalReason(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new InputError('Candidate reason must be a string');
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 interface Candidate {
@@ -625,6 +655,12 @@ function addCloseoutColumn(db: ReturnType<typeof openDb>, column: 'session_id' |
   }
 }
 
+function candidateRouteColumns(db: ReturnType<typeof openDb>): Set<string> {
+  return new Set(
+    (db.prepare('PRAGMA table_info(candidate_routes)').all() as Array<{ name: string }>).map(col => col.name),
+  );
+}
+
 function ensureCandidateRoutesTable(db: ReturnType<typeof openDb>): void {
   db.exec(`CREATE TABLE IF NOT EXISTS candidate_routes (
     closeout_id TEXT NOT NULL,
@@ -634,9 +670,13 @@ function ensureCandidateRoutesTable(db: ReturnType<typeof openDb>): void {
     skill_id TEXT,
     design_task_id TEXT,
     design_receipt_id TEXT,
+    reason TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (closeout_id, candidate_id)
   )`);
+  if (!candidateRouteColumns(db).has('reason')) {
+    db.exec('ALTER TABLE candidate_routes ADD COLUMN reason TEXT');
+  }
 }
 
 export function recordCandidateRoute(wiki: Wiki, input: {
@@ -647,45 +687,248 @@ export function recordCandidateRoute(wiki: Wiki, input: {
   skillId?: string;
   designTaskId?: string;
   designReceiptId?: string;
+  reason?: string;
 }): CandidateRouteState {
+  const route = parseCandidateRoute(input.route);
+  const status = parseCandidateRouteStatus(input.status);
+  if (route === 'dismissed' && status !== 'dismissed') {
+    throw new InputError('Candidate route "dismissed" requires status "dismissed"');
+  }
+  const cleanReason = normalizeOptionalReason(input.reason);
   const path = ledgerPath(wiki);
   mkdirSync(dirname(path), { recursive: true });
   const db = openDb(path);
   try {
-    ensureCandidateRoutesTable(db);
     const updatedAt = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO candidate_routes (
-        closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
-        route = excluded.route,
-        status = excluded.status,
-        skill_id = COALESCE(excluded.skill_id, candidate_routes.skill_id),
-        design_task_id = COALESCE(excluded.design_task_id, candidate_routes.design_task_id),
-        design_receipt_id = COALESCE(excluded.design_receipt_id, candidate_routes.design_receipt_id),
-        updated_at = excluded.updated_at
-    `).run(
-      input.closeoutId,
-      input.candidateId,
-      input.route,
-      input.status,
-      input.skillId ?? null,
-      input.designTaskId ?? null,
-      input.designReceiptId ?? null,
-      updatedAt,
-    );
+    transaction(db, () => {
+      ensureCandidateRoutesTable(db);
+      if (status === 'dismissed') {
+        const existing = db.prepare('SELECT status FROM candidate_routes WHERE closeout_id = ? AND candidate_id = ?')
+          .get(input.closeoutId, input.candidateId) as { status: string } | undefined;
+        if (existing && existing.status !== 'rolled_back' && existing.status !== 'dismissed') {
+          throw new InputError(`Cannot dismiss candidate with status "${existing.status}"`);
+        }
+      }
+      db.prepare(`
+        INSERT INTO candidate_routes (
+          closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
+          route = excluded.route,
+          status = excluded.status,
+          skill_id = COALESCE(excluded.skill_id, candidate_routes.skill_id),
+          design_task_id = COALESCE(excluded.design_task_id, candidate_routes.design_task_id),
+          design_receipt_id = COALESCE(excluded.design_receipt_id, candidate_routes.design_receipt_id),
+          reason = CASE WHEN excluded.status = 'dismissed' THEN COALESCE(excluded.reason, candidate_routes.reason) ELSE excluded.reason END,
+          updated_at = excluded.updated_at
+      `).run(
+        input.closeoutId,
+        input.candidateId,
+        route,
+        status,
+        input.skillId ?? null,
+        input.designTaskId ?? null,
+        input.designReceiptId ?? null,
+        cleanReason ?? null,
+        updatedAt,
+      );
+    });
     return {
-      route: input.route,
-      status: input.status,
+      route,
+      status,
       ...(input.skillId ? { skill_id: input.skillId } : {}),
       ...(input.designTaskId ? { design_task_id: input.designTaskId } : {}),
       ...(input.designReceiptId ? { design_receipt_id: input.designReceiptId } : {}),
+      ...(cleanReason ? { reason: cleanReason } : {}),
       updated_at: updatedAt,
     };
   } finally {
     db.close();
   }
+}
+
+function validateBatchCandidateTargets(input: {
+  closeoutId: string;
+  candidateIds?: string[];
+  all?: boolean;
+}): { closeoutId: string; candidateIds: string[]; all: boolean } {
+  const closeoutId = requireText(input.closeoutId, 'closeout ID');
+  if (!CANDIDATE_HASH_RE.test(closeoutId)) {
+    throw new InputError('Expected exact closeout ID');
+  }
+  const all = Boolean(input.all);
+  const rawIds = input.candidateIds ?? [];
+  if (!Array.isArray(rawIds)) {
+    throw new InputError('candidateIds must be an array of candidate IDs');
+  }
+  if (all && rawIds.length > 0) {
+    throw new InputError('Cannot specify candidate IDs together with all');
+  }
+  if (!all && rawIds.length === 0) {
+    throw new InputError('Specify at least one candidate ID or pass all');
+  }
+  const seen = new Set<string>();
+  const candidateIds: string[] = [];
+  for (const raw of rawIds) {
+    const id = requireText(raw, 'candidate ID');
+    if (!CANDIDATE_HASH_RE.test(id)) {
+      throw new InputError(`Expected exact candidate ID: ${id}`);
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      candidateIds.push(id);
+    }
+  }
+  return { closeoutId, candidateIds, all };
+}
+
+function withCloseoutCandidatesDb<T>(
+  wiki: Wiki,
+  input: { closeoutId: string; candidateIds?: string[]; all?: boolean },
+  run: (ctx: { db: ReturnType<typeof openDb>; closeoutId: string; candidates: Candidate[]; candidateIds: string[]; all: boolean }) => T,
+): T {
+  const { closeoutId, candidateIds, all } = validateBatchCandidateTargets(input);
+  const path = ledgerPath(wiki);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    throw new NotFoundError('Closeout not found');
+  }
+  const db = openDb(path);
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'closeouts' AND type = 'table'").get()) {
+      throw new NotFoundError('Closeout not found');
+    }
+    const row = db.prepare('SELECT candidates FROM closeouts WHERE id = ?').get(closeoutId) as { candidates: string } | undefined;
+    if (!row) throw new NotFoundError('Closeout not found');
+    const candidates = JSON.parse(String(row.candidates)) as Candidate[];
+    const knownIds = new Set(candidates.map(item => item.id));
+    for (const id of candidateIds) {
+      if (!knownIds.has(id)) throw new InputError(`Candidate does not belong to the selected closeout: ${id}`);
+    }
+    return run({ db, closeoutId, candidates, candidateIds, all });
+  } finally {
+    db.close();
+  }
+}
+
+export function dismissCandidates(wiki: Wiki, input: {
+  closeoutId: string;
+  candidateIds?: string[];
+  all?: boolean;
+  reason?: string;
+}): {
+  closeout_id: string;
+  dismissed: number;
+  candidate_ids: string[];
+  route: 'dismissed';
+  status: 'dismissed';
+  reason?: string;
+  updated_at: string;
+} {
+  const reason = normalizeOptionalReason(input.reason);
+  return withCloseoutCandidatesDb(wiki, input, ({ db, closeoutId, candidates, candidateIds, all }) => {
+    const updatedAt = new Date().toISOString();
+    const dismissedIds = transaction(db, () => {
+      ensureCandidateRoutesTable(db);
+      const existing = db.prepare('SELECT candidate_id, status FROM candidate_routes WHERE closeout_id = ?')
+        .all(closeoutId) as Array<{ candidate_id: string; status: string }>;
+      const statusById = new Map(existing.map(item => [item.candidate_id, item.status]));
+      const sourceIds = all ? candidates.map(item => item.id) : candidateIds;
+      const targets = sourceIds.filter(id => {
+        const st = statusById.get(id);
+        return !st || st === 'rolled_back';
+      });
+      const stmt = db.prepare(`
+        INSERT INTO candidate_routes (
+          closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at
+        ) VALUES (?, ?, 'dismissed', 'dismissed', NULL, NULL, NULL, ?, ?)
+        ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
+          route = 'dismissed',
+          status = 'dismissed',
+          reason = excluded.reason,
+          updated_at = excluded.updated_at
+      `);
+      for (const id of targets) {
+        stmt.run(closeoutId, id, reason ?? null, updatedAt);
+      }
+      return targets;
+    });
+    return {
+      closeout_id: closeoutId,
+      dismissed: dismissedIds.length,
+      candidate_ids: dismissedIds,
+      route: 'dismissed',
+      status: 'dismissed',
+      ...(reason ? { reason } : {}),
+      updated_at: updatedAt,
+    };
+  });
+}
+
+export function restoreCandidates(wiki: Wiki, input: {
+  closeoutId: string;
+  candidateIds?: string[];
+  all?: boolean;
+}): {
+  closeout_id: string;
+  restored: number;
+  candidate_ids: string[];
+} {
+  return withCloseoutCandidatesDb(wiki, input, ({ db, closeoutId, candidates, candidateIds, all }) => {
+    const restoredIds = transaction(db, () => {
+      const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
+      if (!hasRoutes) return [] as string[];
+      const dismissedRows = db.prepare("SELECT candidate_id FROM candidate_routes WHERE closeout_id = ? AND status = 'dismissed'")
+        .all(closeoutId) as Array<{ candidate_id: string }>;
+      const dismissedSet = new Set(dismissedRows.map(item => item.candidate_id));
+      const targets = all
+        ? candidates.map(item => item.id).filter(id => dismissedSet.has(id))
+        : candidateIds.filter(id => dismissedSet.has(id));
+      const del = db.prepare("DELETE FROM candidate_routes WHERE closeout_id = ? AND candidate_id = ? AND status = 'dismissed'");
+      for (const id of targets) {
+        del.run(closeoutId, id);
+      }
+      return targets;
+    });
+    return {
+      closeout_id: closeoutId,
+      restored: restoredIds.length,
+      candidate_ids: restoredIds,
+    };
+  });
+}
+
+export function dismissCloseoutCandidate(wiki: Wiki, input: {
+  closeoutId: string;
+  candidateId: string;
+  reason?: string;
+}): { dismissed: number; route_state?: CandidateRouteState } {
+  const result = dismissCandidates(wiki, {
+    closeoutId: input.closeoutId,
+    candidateIds: [input.candidateId],
+    reason: input.reason,
+  });
+  return {
+    dismissed: result.dismissed,
+    ...(result.dismissed === 1 ? {
+      route_state: {
+        route: result.route,
+        status: result.status,
+        ...(result.reason ? { reason: result.reason } : {}),
+        updated_at: result.updated_at,
+      },
+    } : {}),
+  };
+}
+
+export function restoreCloseoutCandidate(wiki: Wiki, input: {
+  closeoutId: string;
+  candidateId: string;
+}): { restored: number } {
+  const result = restoreCandidates(wiki, {
+    closeoutId: input.closeoutId,
+    candidateIds: [input.candidateId],
+  });
+  return { restored: result.restored };
 }
 
 export function readHarvest(wiki: Wiki, project: string, receipt: string) {
@@ -708,10 +951,15 @@ export function readHarvest(wiki: Wiki, project: string, receipt: string) {
     const candidates = JSON.parse(String(row.candidates)) as Candidate[];
     const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
     if (hasRoutes) {
-      const routes = db.prepare('SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at FROM candidate_routes WHERE closeout_id = ?')
+      const hasReasonCol = candidateRouteColumns(db).has('reason');
+      const selectCols = hasReasonCol
+        ? 'candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at'
+        : 'candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at';
+      const routes = db.prepare(`SELECT ${selectCols} FROM candidate_routes WHERE closeout_id = ?`)
         .all(id) as Array<{
           candidate_id: string; route: CandidateRouteState['route']; status: CandidateRouteState['status'];
-          skill_id: string | null; design_task_id: string | null; design_receipt_id: string | null; updated_at: string;
+          skill_id: string | null; design_task_id: string | null; design_receipt_id: string | null;
+          reason?: string | null; updated_at: string;
         }>;
       const routeMap = new Map(routes.map(item => [item.candidate_id, item]));
       for (const candidate of candidates) {
@@ -723,6 +971,7 @@ export function readHarvest(wiki: Wiki, project: string, receipt: string) {
             ...(state.skill_id ? { skill_id: state.skill_id } : {}),
             ...(state.design_task_id ? { design_task_id: state.design_task_id } : {}),
             ...(state.design_receipt_id ? { design_receipt_id: state.design_receipt_id } : {}),
+            ...(state.reason ? { reason: state.reason } : {}),
             updated_at: state.updated_at,
           };
         }
@@ -980,5 +1229,6 @@ export function publishReference(wiki: Wiki, closeoutId: string, candidateId: st
     operation: 'create', entry: id, title, mode: 'reference', body: candidate.content,
   }, [], { closeout: closeoutId, id: candidate.id, sources: candidate.sources, related: [] });
   const applied = applyWikiChange(wiki, proposal.id);
+  recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'wiki', status: 'applied' });
   return { id, replayed: applied.replayed };
 }

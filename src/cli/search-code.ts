@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { CodeGraph } from '../code.js';
+import { codeGraphBackend } from '../codegraph-sdk.js';
 import { InputError, requireText } from '../common.js';
 import type { KnowledgeReads, KnowledgeQueryItem } from '../knowledge-reads.js';
 import { readEvolveSessions, workflowDbPath } from '../runtime/session-queries.js';
@@ -9,7 +10,7 @@ import {
   type RawCodeGraphItem,
 } from '../search-format.js';
 import { unifiedSearch } from '../search.js';
-import type { KnowledgeCliEnv } from './context.js';
+import { numberOption, type KnowledgeCliEnv } from './context.js';
 
 function buildQueryItemsForContext(
   result: Awaited<ReturnType<typeof unifiedSearch>> & { mode: 'context' },
@@ -100,6 +101,8 @@ export async function handleUnifiedSearchCommand(env: KnowledgeCliEnv): Promise<
     ...filters,
     repository: useKb || contextValues.repositoryExplicit ? filters.repository : undefined,
     from, mode, preferredMemoryTypes,
+    budgetChars: numberOption(values['budget-chars'], 'budget-chars'),
+    budgetTokens: numberOption(values['budget-tokens'], 'budget-tokens'),
     session: mode === 'context' ? undefined : filters.session,
     memorySession: typeof values['memory-session'] === 'string' ? values['memory-session'] : undefined,
     contextScope: {
@@ -139,7 +142,11 @@ export async function handleCodeCommand(env: KnowledgeCliEnv): Promise<void> {
     const allIds = items.map(item => item.node.id);
     return items.map(item => projectCodeGraphItem(item, allIds));
   };
-  const outputGraphList = (items: RawCodeGraphItem[]) => {
+  const outputGraphList = (items: RawCodeGraphItem[] | null) => {
+    if (items === null) {
+      if (format === 'compact') { process.stdout.write('(no path)\n'); return; }
+      return print(null);
+    }
     const formatted = formatGraphList(items);
     if (format === 'compact') {
       process.stdout.write(renderCodeSearchCompact({ results: formatted as Array<Record<string, unknown>> }));
@@ -148,6 +155,7 @@ export async function handleCodeCommand(env: KnowledgeCliEnv): Promise<void> {
     return print(formatted);
   };
   switch (action) {
+    case 'backend': return print(codeGraphBackend(root));
     case 'build': return print(await code.build());
     case 'sync': return print(await code.sync());
     case 'search': {
@@ -204,6 +212,6 @@ export async function handleCodeCommand(env: KnowledgeCliEnv): Promise<void> {
       return outputGraphList(raw as unknown as RawCodeGraphItem[]);
     }
     default:
-      throw new InputError(`Unknown code command: ${action ?? ''}. Expected build, sync, search, graph, callers, callees or trace`);
+      throw new InputError(`Unknown code command: ${action ?? ''}. Expected backend, build, sync, search, graph, callers, callees or trace`);
   }
 }

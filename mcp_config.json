@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "evolve-studio": {
+    "ui": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/bin/evolve-mcp.mjs"

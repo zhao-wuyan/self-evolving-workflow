@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,7 +62,8 @@ test('createPanelServer enforces loopback host, token, origin, sec-fetch-site, a
   assert.match(htmlRes.headers.get('content-security-policy') ?? '', /default-src 'none'/);
   const html = await htmlRes.text();
   assert.ok(html.includes(`<meta name="evolve-token" content="${started.token}"`), 'Missing injected evolve-token meta');
-  assert.ok(html.includes('<div id="root"></div>'), 'Missing SPA mount root');
+  assert.ok(html.includes('id="evolve-workbench"'), 'Missing Evolve Studio workbench root');
+  assert.ok(html.includes('id="tabs"'), 'Missing navigation tabs container');
   assert.doesNotMatch(html, /https?:\/\/(?:cdn|unpkg|fonts)/i, 'Compiled HTML must not reference external CDNs');
 
   // 2. Rejects missing or wrong token
@@ -453,7 +454,7 @@ test('panel HTTP API supports v0.11 memory tiers, topics, fuzzy drill-down, and 
     assert.equal(added.status, 200, added.raw);
   }
 
-  // Invalid tier/mode rejected with 400
+  // Invalid tier/mode/scope/numeric options rejected with 400
   const badTier = await apiJson(url, token, '/api/v1/kb/list?tier=invalid');
   assert.equal(badTier.status, 400);
   const badMode = await apiJson(url, token, '/api/v1/kb/consolidate', {
@@ -461,6 +462,26 @@ test('panel HTTP API supports v0.11 memory tiers, topics, fuzzy drill-down, and 
     body: JSON.stringify({ mode: 'bogus' }),
   });
   assert.equal(badMode.status, 400);
+  const badModeType = await apiJson(url, token, '/api/v1/kb/consolidate', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 123 }),
+  });
+  assert.equal(badModeType.status, 400);
+  const badScope = await apiJson(url, token, '/api/v1/kb/consolidate', {
+    method: 'POST',
+    body: JSON.stringify({ scope: 'local' }),
+  });
+  assert.equal(badScope.status, 400);
+  const badMinCluster = await apiJson(url, token, '/api/v1/kb/consolidate', {
+    method: 'POST',
+    body: JSON.stringify({ minClusterSize: '3' }),
+  });
+  assert.equal(badMinCluster.status, 400);
+  const badDryRun = await apiJson(url, token, '/api/v1/kb/consolidate', {
+    method: 'POST',
+    body: JSON.stringify({ dryRun: 'true' }),
+  });
+  assert.equal(badDryRun.status, 400);
 
   // Dry-run consolidate previews without folding
   const dryRun = await apiJson(url, token, '/api/v1/kb/consolidate', {
@@ -588,6 +609,87 @@ test('GET /api/v1/overview restricts episodicByTier to requested project or glob
   assert.deepEqual(localOverview.body.counts.episodicByTier, { hot: 1, warm: 1, fuzzy: 0, deep: 0 });
 });
 
+test('GET /api/v1/triage and kb closeouts support optional closeout state filtering while preserving defaults', async t => {
+  const f = fixture('panel-http-closeouts-');
+  t.after(f.cleanup);
+  const root = f.root;
+  const globalRoot = await tempDir(t);
+  const { workflowDbPath, ensureNativeCloseouts } = await import('../dist/runtime/session-queries.js');
+
+  const store = new WorkflowStore(root);
+  try {
+    store.open('sess-pend', 'Pending session', 'Pending closeout session', [{ id: 's1', command: 'ew-analyze', args: [] }], { actor: 'tester' });
+    store.open('sess-fail', 'Failed session', 'Failed closeout session', [{ id: 's1', command: 'ew-analyze', args: [] }], { actor: 'tester' });
+    store.open('sess-done', 'Done session', 'Completed closeout session', [{ id: 's1', command: 'ew-analyze', args: [] }], { actor: 'tester' });
+  } finally {
+    store.close();
+  }
+
+  const db = new DatabaseSync(workflowDbPath(root));
+  try {
+    ensureNativeCloseouts(db);
+    const receipt = JSON.stringify({ messages: [{ id: 'm1', role: 'user', timestamp: '2026-12-07T00:00:00Z', content: 'hello' }] });
+    const insert = db.prepare(`INSERT INTO native_closeouts
+      (receipt_id, session_id, project, receipt, state, attempts, last_error, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    insert.run('rcpt-pend', 'sess-pend', 'demo', receipt, 'pending', 0, null, '2026-12-07T01:00:00Z');
+    insert.run('rcpt-fail', 'sess-fail', 'demo', receipt, 'failed', 2, 'timeout', '2026-12-07T02:00:00Z');
+    insert.run('rcpt-done', 'sess-done', 'demo', receipt, 'done', 1, null, '2026-12-07T03:00:00Z');
+  } finally {
+    db.close();
+  }
+
+  const server = createPanelServer(root, { port: 0, globalRoot });
+  t.after(() => server.close());
+  const { url, token } = await server.start();
+
+  // Default behavior unchanged: returns all states
+  const triageDefault = await apiJson(url, token, '/api/v1/triage');
+  assert.equal(triageDefault.status, 200, triageDefault.raw);
+  assert.deepEqual(triageDefault.body.closeoutJobs.map(j => j.session_id), ['sess-pend', 'sess-fail', 'sess-done']);
+
+  // closeoutState=open excludes done
+  const triageOpen = await apiJson(url, token, '/api/v1/triage?closeoutState=open');
+  assert.equal(triageOpen.status, 200, triageOpen.raw);
+  assert.deepEqual(triageOpen.body.closeoutJobs.map(j => j.session_id), ['sess-pend', 'sess-fail']);
+
+  // closeoutState=done returns only completed
+  const triageDone = await apiJson(url, token, '/api/v1/triage?closeoutState=done');
+  assert.equal(triageDone.status, 200, triageDone.raw);
+  assert.deepEqual(triageDone.body.closeoutJobs.map(j => j.session_id), ['sess-done']);
+
+  // Exact single states and explicit all
+  const triageFailed = await apiJson(url, token, '/api/v1/triage?closeoutState=failed');
+  assert.equal(triageFailed.status, 200, triageFailed.raw);
+  assert.deepEqual(triageFailed.body.closeoutJobs.map(j => j.session_id), ['sess-fail']);
+
+  const triageAll = await apiJson(url, token, '/api/v1/triage?closeoutState=all');
+  assert.equal(triageAll.status, 200, triageAll.raw);
+  assert.equal(triageAll.body.closeoutJobs.length, 3);
+
+  // Invalid closeoutState returns 400
+  const triageBad = await apiJson(url, token, '/api/v1/triage?closeoutState=bogus');
+  assert.equal(triageBad.status, 400, triageBad.raw);
+
+  // CLI: evolve kb closeouts preserves default and supports optional --state filter
+  const cliPath = join(process.cwd(), 'dist', 'workflow-cli.js');
+  const runCloseouts = (extraArgs = []) => JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, 'kb', 'closeouts', '--root', root, ...extraArgs],
+    { encoding: 'utf8' },
+  ));
+
+  assert.deepEqual(runCloseouts().jobs.map(j => j.session_id), ['sess-pend', 'sess-fail', 'sess-done']);
+  assert.deepEqual(runCloseouts(['--state', 'open']).jobs.map(j => j.session_id), ['sess-pend', 'sess-fail']);
+  assert.deepEqual(runCloseouts(['--state', 'done']).jobs.map(j => j.session_id), ['sess-done']);
+  assert.deepEqual(runCloseouts(['--state', 'pending']).jobs.map(j => j.session_id), ['sess-pend']);
+  assert.deepEqual(runCloseouts(['--state', 'all']).jobs.map(j => j.session_id), ['sess-pend', 'sess-fail', 'sess-done']);
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, 'kb', 'closeouts', '--root', root, '--state', 'bogus'], { encoding: 'utf8', stdio: 'pipe' }),
+    /Invalid closeout state filter/i,
+  );
+});
+
 test('POST /api/v1/hook-jobs/retry re-queues failed hook jobs and starts the background worker to drain them', async t => {
   const { createServer } = await import('node:http');
   const { createHash } = await import('node:crypto');
@@ -678,4 +780,566 @@ test('POST /api/v1/hook-jobs/retry re-queues failed hook jobs and starts the bac
   });
   assert.equal(noopRes.status, 200);
   assert.equal(noopRes.body.retried, 0);
+});
+
+test('studio API supports workflow progress, safe run-file reads, prefs, file resolution, and read-only translation', async t => {
+  const { createServer } = await import('node:http');
+  const root = await tempDir(t);
+  const globalRoot = await tempDir(t);
+
+  // Prepare mock workflow plan + execute run artifacts
+  const planOut = join(root, '.evolve', 'runs', 'wf-prog-1', 'run-001', 'outputs');
+  const execOut = join(root, '.evolve', 'runs', 'wf-prog-1', 'run-002', 'outputs');
+  const execSum = join(root, '.evolve', 'runs', 'wf-prog-1', 'run-002', 'evidence', 'summaries');
+  mkdirSync(join(planOut, 'tasks'), { recursive: true });
+  mkdirSync(execOut, { recursive: true });
+  mkdirSync(execSum, { recursive: true });
+  writeFileSync(join(planOut, 'waves.json'), JSON.stringify({
+    waves: [
+      { id: 'wave-1', order: 1, name: 'Wave 1', task_ids: ['T1', 'T2'] },
+    ],
+  }), 'utf8');
+  writeFileSync(join(planOut, 'tasks', 'T1.json'), JSON.stringify({ id: 'T1', title: 'Build core', files: ['src/core.ts'] }), 'utf8');
+  writeFileSync(join(planOut, 'tasks', 'T2.json'), JSON.stringify({ id: 'T2', title: 'Add tests', depends_on: ['T1'], files: ['test/core.test.mjs'] }), 'utf8');
+  writeFileSync(join(execOut, 'task-results.json'), JSON.stringify({ tasks: [{ id: 'T1', status: 'completed' }] }), 'utf8');
+  writeFileSync(join(execSum, 'T1.md'), '# T1 Evidence\nDone.\n', 'utf8');
+  writeFileSync(join(root, 'README.md'), '# Demo Workspace\n', 'utf8');
+
+  // Mock LLM endpoint for read-only translation
+  let translateCalls = 0;
+  const mockLlm = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      translateCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: '<think>reasoning</think># 演示工作区' } }],
+      }));
+    });
+  });
+  await new Promise(resolve => mockLlm.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mockLlm.close(() => resolve())));
+  const llmPort = mockLlm.address().port;
+
+  mkdirSync(join(root, '.evolve'), { recursive: true });
+  writeFileSync(join(root, '.evolve', 'config.json'), JSON.stringify({
+    baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+    model: 'translate-model',
+    apiKey: 'sk-translate-secret',
+  }), 'utf8');
+
+  const server = createPanelServer(root, { host: '127.0.0.1', port: 0, globalRoot });
+  t.after(() => server.close());
+  const { url, token } = await server.start();
+
+  // 1. Studio status
+  const st = await apiJson(url, token, '/api/v1/studio/status');
+  assert.equal(st.status, 200);
+  assert.equal(st.body.state, 'connected');
+  assert.ok(st.body.capabilities.includes('workflow-progress'));
+
+  // 2. Workflow execution progress
+  const prog = await apiJson(url, token, '/api/v1/studio/workflow-progress', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 'wf-prog-1' }),
+  });
+  assert.equal(prog.status, 200, prog.raw);
+  assert.equal(prog.body.available, true);
+  assert.equal(prog.body.totalTasks, 2);
+  assert.equal(prog.body.completedTasks, 1);
+  assert.equal(prog.body.waves[0].tasks[0].status, 'completed');
+  assert.equal(prog.body.waves[0].tasks[0].summaryPath, 'evidence/summaries/T1.md');
+
+  // 3. Safe run-file read + traversal guard
+  const runFile = await apiJson(url, token, '/api/v1/studio/run-file', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 'wf-prog-1', runId: 'run-002', relativePath: 'evidence/summaries/T1.md' }),
+  });
+  assert.equal(runFile.status, 200);
+  assert.equal(runFile.body.found, true);
+  assert.match(runFile.body.content, /T1 Evidence/);
+
+  const badRunFile = await apiJson(url, token, '/api/v1/studio/run-file', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 'wf-prog-1', runId: 'run-002', relativePath: '../../../secret.txt' }),
+  });
+  assert.equal(badRunFile.status, 200);
+  assert.equal(badRunFile.body.found, false);
+
+  // 4. Resolve workspace file + strip line anchor + reject escape
+  const resolved = await apiJson(url, token, '/api/v1/studio/resolve-file', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'README.md#L1' }),
+  });
+  assert.equal(resolved.status, 200);
+  assert.equal(resolved.body.ok, true);
+  assert.equal(resolved.body.line, 1);
+  assert.match(resolved.body.fileUri, /^file:\/\//);
+
+  // 5. Read-only translation strips <think> and caches repeat calls
+  const tr1 = await apiJson(url, token, '/api/v1/studio/translate', {
+    method: 'POST',
+    body: JSON.stringify({ text: '# Demo Workspace', targetLang: 'zh-CN', title: 'README.md' }),
+  });
+  assert.equal(tr1.status, 200);
+  assert.equal(tr1.body.translated, true);
+  assert.equal(tr1.body.text, '# 演示工作区');
+  assert.equal(tr1.body.cached, false);
+
+  const tr2 = await apiJson(url, token, '/api/v1/studio/translate', {
+    method: 'POST',
+    body: JSON.stringify({ text: '# Demo Workspace', targetLang: 'zh-CN', title: 'README.md' }),
+  });
+  assert.equal(tr2.body.cached, true);
+  assert.equal(translateCalls, 1);
+});
+
+test('panel HTTP API supports hook-jobs and harvest candidates dismiss/restore lifecycle', async t => {
+  const { createServer } = await import('node:http');
+  const { createHash } = await import('node:crypto');
+  const { memoryHookJobsPath, readMemoryHookJobs } = await import('../dist/memory-hook-jobs.js');
+
+  const root = await tempDir(t);
+  const globalRoot = await tempDir(t);
+  mkdirSync(join(root, '.evolve'), { recursive: true });
+
+  // Mock OpenAI-compatible endpoint so the worker triggered by restore drains cleanly
+  const mockLlm = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: '[]' } }],
+      }));
+    });
+  });
+  await new Promise(resolve => mockLlm.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mockLlm.close(() => resolve())));
+  const llmPort = mockLlm.address().port;
+  writeFileSync(join(root, '.evolve', 'config.json'), JSON.stringify({
+    baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+    model: 'test-model',
+    apiKey: 'test-key',
+  }), 'utf8');
+
+  // Seed 2 failed hook jobs with valid transcripts
+  const jobsDir = memoryHookJobsPath(root);
+  mkdirSync(jobsDir, { recursive: true });
+  const jobId1 = createHash('sha256').update(JSON.stringify([root, 'codex', 'dismiss-s1'])).digest('hex');
+  const jobId2 = createHash('sha256').update(JSON.stringify([root, 'claude', 'dismiss-s2'])).digest('hex');
+  for (const [id, host, session] of [[jobId1, 'codex', 'dismiss-s1'], [jobId2, 'claude', 'dismiss-s2']]) {
+    const transcriptPath = join(root, `${session}.jsonl`);
+    writeFileSync(transcriptPath, JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-10T00:00:00.000Z',
+      payload: { type: 'user_message', message: `Transcript for ${session}` },
+    }) + '\n', 'utf8');
+    writeFileSync(join(jobsDir, `${id}.json`), JSON.stringify({
+      schema_version: 'memory-hook-job/1.0',
+      id,
+      root,
+      host,
+      session,
+      transcript_path: transcriptPath,
+      event: { session_id: session, transcript_path: transcriptPath },
+      fingerprint: 'a'.repeat(64),
+      generation: 1,
+      state: 'failed',
+      attempts: 1,
+      created_at: '2026-12-10T00:00:00.000Z',
+      updated_at: '2026-12-10T00:00:00.000Z',
+      last_error: 'Simulated failure',
+    }), 'utf8');
+  }
+
+  // Seed 1 closeout with 2 harvest candidates (testing legacy DB without reason column migration)
+  const closeoutId = createHash('sha256').update('cl-dismiss-1').digest('hex');
+  const candA = createHash('sha256').update('cand-a').digest('hex');
+  const candB = createHash('sha256').update('cand-b').digest('hex');
+  const db = new DatabaseSync(join(root, '.evolve', 'closeout.db'));
+  try {
+    db.exec(`CREATE TABLE closeouts (
+      id TEXT PRIMARY KEY,
+      payload_hash TEXT NOT NULL,
+      candidates TEXT NOT NULL,
+      session_id TEXT
+    )`);
+    db.exec(`CREATE TABLE candidate_routes (
+      closeout_id TEXT NOT NULL,
+      candidate_id TEXT NOT NULL,
+      route TEXT NOT NULL,
+      status TEXT NOT NULL,
+      skill_id TEXT,
+      design_task_id TEXT,
+      design_receipt_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (closeout_id, candidate_id)
+    )`);
+    db.prepare('INSERT INTO closeouts (id, payload_hash, candidates, session_id) VALUES (?, ?, ?, ?)')
+      .run(closeoutId, 'h1', JSON.stringify([
+        { id: candA, content: 'Noise candidate A', sources: ['s1'], matched_entry: null },
+        { id: candB, content: 'Noise candidate B', sources: ['s1'], matched_entry: null },
+      ]), 'sess-1');
+  } finally {
+    db.close();
+  }
+
+  const server = createPanelServer(root, { host: '127.0.0.1', port: 0, globalRoot });
+  t.after(() => server.close());
+  const { url, token } = await server.start();
+
+  // Capabilities advertise both dismiss features
+  const health = await apiJson(url, token, '/api/v1/health');
+  assert.ok(health.body.capabilities.includes('hook-jobs-dismiss'));
+  assert.ok(health.body.capabilities.includes('candidates-dismiss'));
+
+  // 1. Dismiss single hook job, then bulk dismiss remaining
+  const d1 = await apiJson(url, token, '/api/v1/hook-jobs/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ id: jobId1 }),
+  });
+  assert.equal(d1.status, 200, d1.raw);
+  assert.equal(d1.body.dismissed, 1);
+
+  const dAll = await apiJson(url, token, '/api/v1/hook-jobs/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(dAll.status, 200, dAll.raw);
+  assert.equal(dAll.body.dismissed, 1);
+  assert.ok(readMemoryHookJobs(root).every(j => j.state === 'dismissed'));
+
+  const doctorRes = await apiJson(url, token, '/api/v1/doctor');
+  assert.equal(doctorRes.status, 200);
+  assert.equal(doctorRes.body.backlog.pendingHookJobs, 0);
+  assert.equal(doctorRes.body.backlog.failedHookJobs, 0);
+  assert.equal(doctorRes.body.backlog.dismissedHookJobs, 2);
+
+  // Restore jobId2 with run: false leaves it pending without triggering worker
+  const rNoRun = await apiJson(url, token, '/api/v1/hook-jobs/restore', {
+    method: 'POST',
+    body: JSON.stringify({ id: jobId2, run: false }),
+  });
+  assert.equal(rNoRun.status, 200, rNoRun.raw);
+  assert.equal(rNoRun.body.restored, 1);
+  assert.equal(readMemoryHookJobs(root).find(j => j.id === jobId2)?.state, 'pending');
+
+  // Invalid explicit hook job IDs must return 400 and never trigger bulk dismiss/restore
+  for (const invalidId of ['invalid-id', 123, null, '', '   ']) {
+    const badDismiss = await apiJson(url, token, '/api/v1/hook-jobs/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ id: invalidId }),
+    });
+    assert.equal(badDismiss.status, 400, `dismiss should reject id=${JSON.stringify(invalidId)}`);
+
+    const badRestore = await apiJson(url, token, '/api/v1/hook-jobs/restore', {
+      method: 'POST',
+      body: JSON.stringify({ id: invalidId }),
+    });
+    assert.equal(badRestore.status, 400, `restore should reject id=${JSON.stringify(invalidId)}`);
+  }
+  assert.equal(readMemoryHookJobs(root).find(j => j.id === jobId1)?.state, 'dismissed');
+  assert.equal(readMemoryHookJobs(root).find(j => j.id === jobId2)?.state, 'pending');
+  // Re-dismiss jobId2 before testing worker drain on jobId1
+  await apiJson(url, token, '/api/v1/hook-jobs/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ id: jobId2 }),
+  });
+
+  // Restore single hook job and wait for background worker to drain cleanly
+  const r1 = await apiJson(url, token, '/api/v1/hook-jobs/restore', {
+    method: 'POST',
+    body: JSON.stringify({ id: jobId1 }),
+  });
+  assert.equal(r1.status, 200, r1.raw);
+  assert.equal(r1.body.restored, 1);
+
+  const deadline = Date.now() + 15_000;
+  let restoredJob;
+  while (Date.now() < deadline) {
+    const job = readMemoryHookJobs(root).find(j => j.id === jobId1);
+    if (job && (job.state === 'done' || (job.state === 'failed' && job.attempts > 1))) {
+      restoredJob = job;
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(restoredJob, 'Restored hook job should be drained by background worker');
+  assert.equal(restoredJob.state, 'done', restoredJob.last_error);
+  assert.equal(readMemoryHookJobs(root).find(j => j.id === jobId2)?.state, 'dismissed');
+
+  // 2. Reject invalid non-hex candidate IDs
+  const badCand = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId: 'bad-id', candidateId: 'also-bad' }),
+  });
+  assert.equal(badCand.status, 400);
+
+  // 3. Dismiss candidate directly + via route with reason -> visible in /api/v1/triage -> restore
+  const cd1 = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: candA, reason: 'duplicate noise' }),
+  });
+  assert.equal(cd1.status, 200, cd1.raw);
+  assert.equal(cd1.body.dismissed, 1);
+  assert.equal(cd1.body.route_state.status, 'dismissed');
+  assert.equal(cd1.body.route_state.reason, 'duplicate noise');
+
+  const cr2 = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({
+      closeoutId,
+      candidateId: candB,
+      route: 'wiki',
+      status: 'dismissed',
+      reason: 'out of scope',
+    }),
+  });
+  assert.equal(cr2.status, 200, cr2.raw);
+  assert.equal(cr2.body.status, 'dismissed');
+  assert.equal(cr2.body.reason, 'out of scope');
+
+  const triageBefore = await apiJson(url, token, '/api/v1/triage');
+  const candsBefore = triageBefore.body.harvests[0].candidates;
+  assert.equal(candsBefore.find(c => c.id === candA).route_state.status, 'dismissed');
+  assert.equal(candsBefore.find(c => c.id === candA).route_state.reason, 'duplicate noise');
+  assert.equal(candsBefore.find(c => c.id === candB).route_state.reason, 'out of scope');
+
+  const crRestore = await apiJson(url, token, '/api/v1/candidates/restore', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: candA }),
+  });
+  assert.equal(crRestore.status, 200, crRestore.raw);
+  assert.equal(crRestore.body.restored, 1);
+
+  const triageAfter = await apiJson(url, token, '/api/v1/triage');
+  const candAAfter = triageAfter.body.harvests[0].candidates.find(c => c.id === candA);
+  assert.equal(candAAfter.route_state, undefined);
+});
+
+test('candidates dismiss/restore, route --status, publish auto-route, and legacy DB read compatibility', async t => {
+  const { createHash } = await import('node:crypto');
+  const root = await tempDir(t);
+  const globalRoot = await tempDir(t);
+  mkdirSync(join(root, '.evolve'), { recursive: true });
+  mkdirSync(join(root, 'wiki', 'entries'), { recursive: true });
+
+  const closeoutId = createHash('sha256').update('closeout-dismiss-test').digest('hex');
+  const cand1 = createHash('sha256').update('cand-1').digest('hex');
+  const cand2 = createHash('sha256').update('cand-2').digest('hex');
+  const cand3 = createHash('sha256').update('cand-3').digest('hex');
+  const cand4 = createHash('sha256').update('cand-4').digest('hex');
+  const unknownCand = createHash('sha256').update('cand-missing').digest('hex');
+  const unknownCloseout = createHash('sha256').update('closeout-missing').digest('hex');
+
+  // Seed a legacy closeout.db whose candidate_routes table lacks the `reason` column
+  const dbPath = join(root, '.evolve', 'closeout.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE closeouts (
+      id TEXT PRIMARY KEY,
+      payload_hash TEXT NOT NULL,
+      candidates TEXT NOT NULL,
+      session_id TEXT,
+      receipt_id TEXT
+    );
+    CREATE TABLE candidate_routes (
+      closeout_id TEXT NOT NULL,
+      candidate_id TEXT NOT NULL,
+      route TEXT NOT NULL,
+      status TEXT NOT NULL,
+      skill_id TEXT,
+      design_task_id TEXT,
+      design_receipt_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (closeout_id, candidate_id)
+    );
+  `);
+  const candidatesPayload = [
+    { id: cand1, content: 'Publishable reference candidate.', sources: ['s:1'], matched_entry: null },
+    { id: cand2, content: 'Duplicate detail already covered.', sources: ['s:2'], matched_entry: null },
+    { id: cand3, content: 'Noise note to dismiss in batch.', sources: ['s:3'], matched_entry: null },
+    { id: cand4, content: 'Check rule already routed.', sources: ['s:4'], matched_entry: null, candidate_kind: 'deterministic_check' },
+  ];
+  db.prepare('INSERT INTO closeouts (id, payload_hash, candidates, session_id, receipt_id) VALUES (?, ?, ?, ?, ?)')
+    .run(closeoutId, 'h'.repeat(64), JSON.stringify(candidatesPayload), 'sess-cand-1', 'rcpt-cand-1');
+  db.prepare('INSERT INTO candidate_routes (closeout_id, candidate_id, route, status, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(closeoutId, cand4, 'deterministic-check', 'routed', '2026-12-11T00:00:00.000Z');
+  db.close();
+
+  const server = createPanelServer(root, { host: '127.0.0.1', port: 0, globalRoot });
+  t.after(() => server.close());
+  const { url, token } = await server.start();
+
+  // 1. Read-only GET /api/v1/triage works against legacy candidate_routes schema without `reason`
+  const initialTriage = await apiJson(url, token, '/api/v1/triage');
+  assert.equal(initialTriage.status, 200, initialTriage.raw);
+  const initialCands = initialTriage.body.harvests[0].candidates;
+  assert.equal(initialCands.find(c => c.id === cand4).route_state.route, 'deterministic-check');
+  assert.equal(initialCands.find(c => c.id === cand1).route_state, undefined);
+
+  // 2. Publishing a candidate automatically records route=wiki, status=applied
+  const pubRes = await apiJson(url, token, '/api/v1/candidates/publish', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand1, title: 'Published Ref', entry: 'entries/published-ref' }),
+  });
+  assert.equal(pubRes.status, 200, pubRes.raw);
+  assert.equal(pubRes.body.id, 'entries/published-ref');
+  const afterPub = await apiJson(url, token, '/api/v1/triage');
+  assert.deepEqual(
+    {
+      route: afterPub.body.harvests[0].candidates.find(c => c.id === cand1).route_state.route,
+      status: afterPub.body.harvests[0].candidates.find(c => c.id === cand1).route_state.status,
+    },
+    { route: 'wiki', status: 'applied' },
+  );
+
+  // 3. CLI batch dismiss with --reason migrates schema and records dismissed state
+  const cliPath = join(process.cwd(), 'dist', 'workflow-cli.js');
+  const runCli = args => JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, ...args, '--root', root],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ));
+
+  const cliDismiss = runCli(['kb', 'candidates', 'dismiss', closeoutId, cand2, '--reason', 'covered by existing wiki']);
+  assert.equal(cliDismiss.dismissed, 1);
+  assert.deepEqual(cliDismiss.candidate_ids, [cand2]);
+  assert.equal(cliDismiss.status, 'dismissed');
+  assert.equal(cliDismiss.reason, 'covered by existing wiki');
+
+  // 4. CLI dismiss --all only dismisses remaining pending candidates (cand3), leaving applied (cand1) and routed (cand4) untouched
+  const cliDismissAll = runCli(['kb', 'candidates', 'dismiss', closeoutId, '--all', '--reason', 'batch cleanup']);
+  assert.equal(cliDismissAll.dismissed, 1);
+  assert.deepEqual(cliDismissAll.candidate_ids, [cand3]);
+
+  const afterDismiss = await apiJson(url, token, '/api/v1/triage');
+  const byId = Object.fromEntries(afterDismiss.body.harvests[0].candidates.map(c => [c.id, c.route_state]));
+  assert.equal(byId[cand1].status, 'applied');
+  assert.equal(byId[cand2].status, 'dismissed');
+  assert.equal(byId[cand2].reason, 'covered by existing wiki');
+  assert.equal(byId[cand3].status, 'dismissed');
+  assert.equal(byId[cand3].reason, 'batch cleanup');
+  assert.equal(byId[cand4].status, 'routed');
+
+  // 5. HTTP restore single candidate returns it to pending without touching sibling dismissed/routed candidates
+  const restoreOne = await apiJson(url, token, '/api/v1/candidates/restore', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand2 }),
+  });
+  assert.equal(restoreOne.status, 200, restoreOne.raw);
+  assert.equal(restoreOne.body.restored, 1);
+  assert.deepEqual(restoreOne.body.candidate_ids, [cand2]);
+
+  // 6. CLI route --status dismissed & CLI restore --all
+  const routeDismissed = runCli(['kb', 'candidates', 'route', closeoutId, cand2, '--status', 'dismissed', '--reason', 'duplicate']);
+  assert.equal(routeDismissed.route, 'dismissed');
+  assert.equal(routeDismissed.status, 'dismissed');
+  assert.equal(routeDismissed.reason, 'duplicate');
+
+  const restoreAll = runCli(['kb', 'candidates', 'restore', closeoutId, '--all']);
+  assert.equal(restoreAll.restored, 2);
+  assert.deepEqual(restoreAll.candidate_ids, [cand2, cand3]);
+
+  const afterRestore = await apiJson(url, token, '/api/v1/triage');
+  const byIdRestored = Object.fromEntries(afterRestore.body.harvests[0].candidates.map(c => [c.id, c.route_state]));
+  assert.equal(byIdRestored[cand1].status, 'applied');
+  assert.equal(byIdRestored[cand2], undefined);
+  assert.equal(byIdRestored[cand3], undefined);
+  assert.equal(byIdRestored[cand4].status, 'routed');
+
+  // 7. Explicit dismiss preserves applied/routed candidates, allows rolled_back, and returns only changed IDs
+  const protectedDismiss = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [cand1, cand4], reason: 'should not overwrite' }),
+  });
+  assert.equal(protectedDismiss.status, 200, protectedDismiss.raw);
+  assert.equal(protectedDismiss.body.dismissed, 0);
+  assert.deepEqual(protectedDismiss.body.candidate_ids, []);
+
+  // Mixed batch dismisses only eligible pending candidate (cand2), preserving applied (cand1) and routed (cand4)
+  const mixedBatch = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [cand1, cand2, cand4], reason: 'noise' }),
+  });
+  assert.equal(mixedBatch.status, 200, mixedBatch.raw);
+  assert.equal(mixedBatch.body.dismissed, 1);
+  assert.deepEqual(mixedBatch.body.candidate_ids, [cand2]);
+
+  // Repeating dismiss on already-dismissed candidate returns 0 changed IDs
+  const repeatDismiss = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [cand2], reason: 'duplicate' }),
+  });
+  assert.equal(repeatDismiss.status, 200, repeatDismiss.raw);
+  assert.equal(repeatDismiss.body.dismissed, 0);
+
+  // Rolled-back candidate remains dismissible
+  const rolledBack = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand3, route: 'wiki', status: 'rolled_back' }),
+  });
+  assert.equal(rolledBack.status, 200, rolledBack.raw);
+  const dismissRolledBack = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [cand3], reason: 'rolled back then dismissed' }),
+  });
+  assert.equal(dismissRolledBack.status, 200, dismissRolledBack.raw);
+  assert.equal(dismissRolledBack.body.dismissed, 1);
+  assert.deepEqual(dismissRolledBack.body.candidate_ids, [cand3]);
+
+  // route='dismissed' with non-dismissed status must be rejected, and route --status dismissed cannot overwrite applied/routed
+  const mismatchedDismissRoute = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand2, route: 'dismissed' }),
+  });
+  assert.equal(mismatchedDismissRoute.status, 400);
+
+  const overwriteAppliedRoute = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand1, route: 'dismissed', status: 'dismissed' }),
+  });
+  assert.equal(overwriteAppliedRoute.status, 400);
+
+  assert.throws(
+    () => runCli(['kb', 'candidates', 'route', closeoutId, cand4, '--status', 'dismissed', '--reason', 'bypass attempt']),
+    /Cannot dismiss candidate with status "routed"/,
+  );
+
+  // Verify applied (cand1) and routed (cand4) remain intact after all attempts
+  const afterGuards = await apiJson(url, token, '/api/v1/triage');
+  const byIdGuarded = Object.fromEntries(afterGuards.body.harvests[0].candidates.map(c => [c.id, c.route_state]));
+  assert.equal(byIdGuarded[cand1].status, 'applied');
+  assert.equal(byIdGuarded[cand4].status, 'routed');
+
+  // 8. Validation guards
+  const badMember = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [unknownCand] }),
+  });
+  assert.equal(badMember.status, 400);
+
+  const badCombo = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateIds: [cand2], all: true }),
+  });
+  assert.equal(badCombo.status, 400);
+
+  const missingCloseout = await apiJson(url, token, '/api/v1/candidates/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId: unknownCloseout, all: true }),
+  });
+  assert.equal(missingCloseout.status, 404);
+
+  const badRouteEnum = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand2, route: 'bogus', status: 'routed' }),
+  });
+  assert.equal(badRouteEnum.status, 400);
+
+  const badStatusEnum = await apiJson(url, token, '/api/v1/candidates/route', {
+    method: 'POST',
+    body: JSON.stringify({ closeoutId, candidateId: cand2, route: 'wiki', status: 'bogus' }),
+  });
+  assert.equal(badStatusEnum.status, 400);
 });

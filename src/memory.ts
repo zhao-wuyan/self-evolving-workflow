@@ -22,6 +22,24 @@ import {
   type KnowledgeUsageRecord,
   type MemoryTier,
 } from './knowledge-decay.js';
+import {
+  backfillMemoryGraph,
+  ensureMemoryGraphSchema,
+  extractQueryEntities,
+  extractTemporalCue,
+  indexMemoryGraphRecord,
+  normalizeSeedEntities,
+  traverseMemoryGraph,
+  type MemoryLinkType,
+} from './memory-graph.js';
+import {
+  ensureObservationsSchema,
+  getObservationInDb,
+  listObservationsInDb,
+  searchObservationsInDb,
+  upsertObservationInDb,
+  type LivingObservationRecord,
+} from './living-observations.js';
 
 export type { MemorySource } from './memory-evidence.js';
 export type { MemoryTier } from './knowledge-decay.js';
@@ -92,6 +110,8 @@ export interface MemoryInput {
   synthesisMode?: MemorySynthesisMode;
   cooldownUntil?: string;
   supersededBy?: string;
+  occurredAt?: string;
+  validUntil?: string;
   sourceMessageIds?: string[];
   exactValues?: string[];
   embedding?: ArrayLike<number>;
@@ -112,6 +132,11 @@ export interface MemoryRecord {
   synthesisMode?: MemorySynthesisMode;
   tierUpdatedAt?: string;
   cooldownUntil?: string;
+  occurredAt?: string;
+  validUntil?: string;
+  hop?: number;
+  via?: string;
+  linkType?: MemoryLinkType | 'direct_entity';
   fuzzyMemberCount?: number;
   fuzzyTotalMemberCount?: number;
   parentFuzzyIds?: string[];
@@ -155,6 +180,11 @@ export interface MemorySearchOptions {
   withinFuzzyId?: string;
   expandFuzzy?: boolean;
   expandLimit?: number;
+  occurredAfter?: string;
+  occurredBefore?: string;
+  seedEntities?: readonly string[];
+  graphHops?: number;
+  enableGraph?: boolean;
   embedding?: ArrayLike<number>;
   nowMs?: number;
   applyDecay?: boolean;
@@ -163,7 +193,7 @@ export interface MemorySearchOptions {
 
 export type MemoryListOptions = Pick<
   MemorySearchOptions,
-  'limit' | 'page' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId'
+  'limit' | 'page' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId' | 'occurredAfter' | 'occurredBefore'
 >;
 
 export interface MemoryStoreOptions {
@@ -175,6 +205,18 @@ export interface MemoryStoreOptions {
 export interface ExpectedFuzzyRecordSnapshot {
   id: string;
   version: number;
+  content: string;
+  topic: string;
+  tags: readonly string[];
+  createdAt: string;
+  creationToken?: string | null;
+  foldedMemberIds?: readonly string[];
+}
+
+export interface FuzzyCommitSnapshot {
+  record: MemoryRecord;
+  expectedFuzzy: ExpectedFuzzyRecordSnapshot;
+  foldedMemberIds: string[];
 }
 
 export interface ExpectedMemberSnapshot {
@@ -182,12 +224,14 @@ export interface ExpectedMemberSnapshot {
   version: number;
   content: string;
   tier: MemoryTier;
+  topic?: string;
   cooldownUntil?: string;
 }
 
 export interface FuzzyConsolidationCommitInput {
   fuzzyInput: MemoryInput;
   expectedFuzzy?: ExpectedFuzzyRecordSnapshot;
+  expectNewFuzzy?: boolean;
   expectedMembers: readonly ExpectedMemberSnapshot[];
   linkMemberIds?: readonly string[];
   foldMembers?: boolean;
@@ -204,7 +248,7 @@ export interface FuzzyConsolidationCommitInput {
 export interface FuzzyConsolidationCommitResult {
   committed: boolean;
   record?: MemoryRecord;
-  reason?: 'fuzzy_missing_or_changed' | 'members_changed';
+  reason?: 'fuzzy_missing_or_changed' | 'fuzzy_membership_changed' | 'members_changed';
   changedMemberIds?: string[];
 }
 
@@ -223,6 +267,7 @@ interface ExtractionOptions {
   llm: LlmClient;
   session: string;
   mode?: 'chat' | 'code';
+  mission?: string;
   agentMemoryPrompt?: AgentMemoryPrompt;
   systemPrompt?: string;
   onProgress?: (event: ExtractionProgress) => void;
@@ -239,6 +284,11 @@ type Row = Omit<
   | 'synthesisMode'
   | 'tierUpdatedAt'
   | 'cooldownUntil'
+  | 'occurredAt'
+  | 'validUntil'
+  | 'hop'
+  | 'via'
+  | 'linkType'
   | 'fuzzyMemberCount'
   | 'fuzzyTotalMemberCount'
   | 'parentFuzzyIds'
@@ -250,6 +300,8 @@ type Row = Omit<
   synthesisMode: string | null;
   tierUpdatedAt: string | null;
   cooldownUntil: string | null;
+  occurredAt: string | null;
+  validUntil: string | null;
   fuzzyMemberCount: number | null;
   fuzzyTotalMemberCount: number | null;
   parentFuzzyIdsJson: string | null;
@@ -307,10 +359,20 @@ function parseJsonStringArray(raw: string | null | undefined): string[] {
   }
 }
 
+function normalizeIsoTimestamp(value: string | undefined, field: string): string | null {
+  if (value === undefined) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) throw new InputError(`${field} must be a valid ISO timestamp`);
+  return new Date(ms).toISOString();
+}
+
 function record(row: Row): MemoryRecord {
   const {
     vector, sourceMessageIds, exactValues, sourceMessageScope, supersededBy, status,
     tier, recordKind, topic, tagsJson, synthesisMode, tierUpdatedAt, cooldownUntil,
+    occurredAt, validUntil,
     fuzzyMemberCount, fuzzyTotalMemberCount, parentFuzzyIdsJson, ...fields
   } = row;
   const values = JSON.parse(exactValues) as string[];
@@ -330,6 +392,8 @@ function record(row: Row): MemoryRecord {
     ...(mode ? { synthesisMode: mode } : {}),
     ...(tierUpdatedAt ? { tierUpdatedAt } : {}),
     ...(cooldownUntil ? { cooldownUntil } : {}),
+    ...(occurredAt ? { occurredAt } : {}),
+    ...(validUntil ? { validUntil } : {}),
     ...(kind === 'fuzzy' ? {
       fuzzyMemberCount: Number(fuzzyMemberCount ?? 0),
       fuzzyTotalMemberCount: Number(fuzzyTotalMemberCount ?? 0),
@@ -398,6 +462,11 @@ function ensureUsageSchema(db: DatabaseSync): void {
   ensureColumn(db, 'memory_usage', 'last_feedback_at', 'TEXT');
 }
 
+function ensureRecordLifecycleSchema(db: DatabaseSync): void {
+  ensureColumn(db, 'memory_records', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  ensureColumn(db, 'memory_records', 'superseded_by', 'TEXT');
+}
+
 function ensureHierarchySchema(db: DatabaseSync): void {
   ensureColumn(db, 'memory_records', 'tier', "TEXT NOT NULL DEFAULT 'hot'");
   ensureColumn(db, 'memory_records', 'record_kind', "TEXT NOT NULL DEFAULT 'atomic'");
@@ -406,8 +475,15 @@ function ensureHierarchySchema(db: DatabaseSync): void {
   ensureColumn(db, 'memory_records', 'synthesis_mode', 'TEXT');
   ensureColumn(db, 'memory_records', 'tier_updated_at', 'TEXT');
   ensureColumn(db, 'memory_records', 'cooldown_until', 'TEXT');
+  ensureColumn(db, 'memory_records', 'creation_token', 'TEXT');
   db.exec(HIERARCHY_TABLES_SQL);
   db.exec('CREATE INDEX IF NOT EXISTS idx_memory_records_tier_topic ON memory_records (namespace, status, tier, topic)');
+}
+
+function ensureTemporalSchema(db: DatabaseSync): void {
+  ensureColumn(db, 'memory_records', 'occurred_at', 'TEXT');
+  ensureColumn(db, 'memory_records', 'valid_until', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_memory_records_occurred ON memory_records (namespace, status, occurred_at)');
 }
 
 function buildFtsText(content: string, topic: string, tags: readonly string[]): string {
@@ -516,10 +592,12 @@ export class MemoryStore {
         CREATE INDEX IF NOT EXISTS memory_history_record ON memory_history (namespace, id, key);
         ${USAGE_TABLE_SQL};
       `);
-      ensureColumn(this.db, 'memory_records', 'status', "TEXT NOT NULL DEFAULT 'active'");
-      ensureColumn(this.db, 'memory_records', 'superseded_by', 'TEXT');
+      ensureRecordLifecycleSchema(this.db);
       ensureUsageSchema(this.db);
       ensureHierarchySchema(this.db);
+      ensureTemporalSchema(this.db);
+      ensureMemoryGraphSchema(this.db);
+      ensureObservationsSchema(this.db);
     } catch (error) {
       this.db.close();
       throw error;
@@ -568,16 +646,18 @@ export class MemoryStore {
     const synthExpr = cols.has('synthesis_mode') ? 'm.synthesis_mode AS synthesisMode' : 'NULL AS synthesisMode';
     const tierUpdatedExpr = cols.has('tier_updated_at') ? 'm.tier_updated_at AS tierUpdatedAt' : 'NULL AS tierUpdatedAt';
     const cooldownExpr = cols.has('cooldown_until') ? 'm.cooldown_until AS cooldownUntil' : 'NULL AS cooldownUntil';
+    const occurredExpr = cols.has('occurred_at') ? 'm.occurred_at AS occurredAt' : 'NULL AS occurredAt';
+    const validUntilExpr = cols.has('valid_until') ? 'm.valid_until AS validUntil' : 'NULL AS validUntil';
     const fuzzyCountExpr = hasMembers
-      ? `(SELECT count(*) FROM memory_fuzzy_members fm JOIN memory_records mr ON mr.key = fm.member_key WHERE fm.fuzzy_key = m.key AND fm.member_state = 'folded' AND mr.status = 'active') AS fuzzyMemberCount`
+      ? `(SELECT count(*) FROM memory_fuzzy_members fm JOIN memory_records mr ON mr.key = fm.member_key WHERE fm.fuzzy_key = m.key AND fm.member_state = 'folded' ${cols.has('status') ? "AND mr.status = 'active'" : ''}) AS fuzzyMemberCount`
       : '0 AS fuzzyMemberCount';
     const fuzzyTotalExpr = hasMembers
       ? `(SELECT count(*) FROM memory_fuzzy_members fm WHERE fm.fuzzy_key = m.key AND fm.member_state != 'detached') AS fuzzyTotalMemberCount`
       : '0 AS fuzzyTotalMemberCount';
     const parentFuzzyExpr = hasMembers
-      ? `(SELECT json_group_array(fid) FROM (SELECT pf.id AS fid FROM memory_fuzzy_members fm JOIN memory_records pf ON pf.key = fm.fuzzy_key WHERE fm.member_key = m.key AND fm.member_state != 'detached' AND pf.status = 'active' ORDER BY pf.id)) AS parentFuzzyIdsJson`
+      ? `(SELECT json_group_array(fid) FROM (SELECT pf.id AS fid FROM memory_fuzzy_members fm JOIN memory_records pf ON pf.key = fm.fuzzy_key WHERE fm.member_key = m.key AND fm.member_state != 'detached' ${cols.has('status') ? "AND pf.status = 'active'" : ''} ORDER BY pf.id)) AS parentFuzzyIdsJson`
       : "'[]' AS parentFuzzyIdsJson";
-    return `${baseRecordFields}, ${statusExpr}, ${supersededExpr}, ${tierExpr}, ${recordKindExpr}, ${topicExpr}, ${tagsExpr}, ${synthExpr}, ${tierUpdatedExpr}, ${cooldownExpr}, ${fuzzyCountExpr}, ${fuzzyTotalExpr}, ${parentFuzzyExpr}`;
+    return `${baseRecordFields}, ${statusExpr}, ${supersededExpr}, ${tierExpr}, ${recordKindExpr}, ${topicExpr}, ${tagsExpr}, ${synthExpr}, ${tierUpdatedExpr}, ${cooldownExpr}, ${occurredExpr}, ${validUntilExpr}, ${fuzzyCountExpr}, ${fuzzyTotalExpr}, ${parentFuzzyExpr}`;
   }
 
   close(): void {
@@ -641,30 +721,134 @@ export class MemoryStore {
   }
 
   /**
+   * 精确按 ID 读取单条记录（不执行前缀回退、不记录使用轨迹），供并发校验与重读使用。
+   */
+  getExact(id: string): MemoryRecord | undefined {
+    if (!this.hasTables('memory_records', 'memory_literals', 'memory_sources')) return undefined;
+    const row = this.db!.prepare(`SELECT ${this.selectRecordFields} FROM memory_records m WHERE namespace = ? AND id = ?`)
+      .get(this.namespace, id) as Row | undefined;
+    return row ? record(row) : undefined;
+  }
+
+  /**
+   * 精确按 ID 读取活跃模糊记录及其提交守卫快照（不做前缀回退），包含创建令牌与当前活跃 folded 成员集合。
+   */
+  getFuzzyCommitSnapshot(fuzzyId: string): FuzzyCommitSnapshot | undefined {
+    if (!this.hasTables('memory_records', 'memory_literals', 'memory_sources')) return undefined;
+    const cols = this.tableColumns('memory_records');
+    const tokenExpr = cols.has('creation_token') ? 'm.creation_token AS creationToken' : 'NULL AS creationToken';
+    const row = this.db!.prepare(
+      `SELECT ${this.selectRecordFields}, m.key AS memoryKey, ${tokenExpr}
+       FROM memory_records m WHERE m.namespace = ? AND m.id = ?`,
+    ).get(this.namespace, fuzzyId) as (Row & { memoryKey: number; creationToken: string | null }) | undefined;
+    if (!row) return undefined;
+    const { memoryKey, creationToken, ...recordRow } = row;
+    const rec = record(recordRow);
+    if (rec.status !== 'active' || rec.recordKind !== 'fuzzy') return undefined;
+    const foldedMemberIds = this.hasTables('memory_fuzzy_members')
+      ? (this.db!.prepare(`
+          SELECT m.id AS memberId
+          FROM memory_fuzzy_members fm
+          JOIN memory_records m ON m.key = fm.member_key
+          WHERE fm.fuzzy_key = ? AND fm.member_state = 'folded' ${cols.has('status') ? "AND m.status = 'active'" : ''} AND m.record_kind = 'atomic'
+          ORDER BY m.id ASC
+        `).all(memoryKey) as Array<{ memberId: string }>).map(item => item.memberId)
+      : [];
+    return {
+      record: rec,
+      foldedMemberIds,
+      expectedFuzzy: {
+        id: rec.id,
+        version: rec.version,
+        content: rec.content,
+        topic: rec.topic ?? '',
+        tags: rec.tags ?? [],
+        createdAt: rec.createdAt,
+        creationToken: creationToken ?? null,
+        foldedMemberIds,
+      },
+    };
+  }
+
+  /**
    * 在单一 SQLite 写事务内完成模糊记忆提交前的乐观并发校验、模糊记录写入、成员折叠与簇元数据更新。
-   * 避免异步 LLM/embedding 等待期间的并发删除被复活，或并发更新导致旧摘要覆盖并折叠新版成员。
+   * 避免异步 LLM/embedding 等待期间的并发删除被复活、同 ID 替换覆盖、分类编辑丢失或成员并发变动导致旧摘要漏成员。
    */
   async commitFuzzyConsolidation(input: FuzzyConsolidationCommitInput): Promise<FuzzyConsolidationCommitResult> {
     let failureReason: FuzzyConsolidationCommitResult['reason'];
     let changedMemberIds: string[] = [];
 
+    const normalizedFuzzyId = typeof input.fuzzyInput.id === 'string'
+      ? input.fuzzyInput.id.trim()
+      : undefined;
+
     const saved = await this.writeMany(
       [input.fuzzyInput],
       (db) => {
+        if (input.expectNewFuzzy && normalizedFuzzyId) {
+          const existing = db.prepare(
+            'SELECT status FROM memory_records WHERE namespace = ? AND id = ?',
+          ).get(this.namespace, normalizedFuzzyId) as { status: string } | undefined;
+          // 仅拒绝并发创建/已存在的活跃同 ID 记录；已归档的同 ID 模糊壳允许同一簇再次变冷时重新成簇激活。
+          if (existing && existing.status === 'active') {
+            failureReason = 'fuzzy_missing_or_changed';
+            return false;
+          }
+        }
         if (input.expectedFuzzy) {
           const latestFuzzy = db.prepare(
-            `SELECT status, record_kind AS recordKind, version
+            `SELECT key, status, record_kind AS recordKind, version, content, topic,
+              tags_json AS tagsJson, created_at AS createdAt, creation_token AS creationToken
              FROM memory_records WHERE namespace = ? AND id = ?`,
           ).get(this.namespace, input.expectedFuzzy.id) as {
+            key: number;
             status: string;
             recordKind: string;
             version: number;
+            content: string;
+            topic: string | null;
+            tagsJson: string | null;
+            createdAt: string;
+            creationToken: string | null;
           } | undefined;
+          const expectedTagsJson = JSON.stringify(normalizeTags(input.expectedFuzzy.tags));
+          const latestTagsJson = JSON.stringify(parseJsonStringArray(latestFuzzy?.tagsJson));
+          const expectedToken = input.expectedFuzzy.creationToken ?? null;
+          const latestToken = latestFuzzy?.creationToken ?? null;
           if (
             !latestFuzzy
             || latestFuzzy.status !== 'active'
             || normalizeRecordKind(latestFuzzy.recordKind) !== 'fuzzy'
-            || Number(latestFuzzy.version) !== input.expectedFuzzy.version
+            || latestFuzzy.createdAt !== input.expectedFuzzy.createdAt
+            || latestToken !== expectedToken
+          ) {
+            failureReason = 'fuzzy_missing_or_changed';
+            return false;
+          }
+
+          if (input.expectedFuzzy.foldedMemberIds !== undefined) {
+            const currentFoldedIds = (db.prepare(`
+              SELECT m.id AS memberId
+              FROM memory_fuzzy_members fm
+              JOIN memory_records m ON m.key = fm.member_key
+              WHERE fm.fuzzy_key = ? AND fm.member_state = 'folded' AND m.status = 'active' AND m.record_kind = 'atomic'
+            `).all(latestFuzzy.key) as Array<{ memberId: string }>).map(item => item.memberId);
+            const currentFoldedSet = new Set(currentFoldedIds);
+            const expectedFoldedSet = new Set(input.expectedFuzzy.foldedMemberIds);
+            if (
+              currentFoldedSet.size !== expectedFoldedSet.size
+              || [...expectedFoldedSet].some(id => !currentFoldedSet.has(id))
+            ) {
+              failureReason = 'fuzzy_membership_changed';
+              return false;
+            }
+          }
+
+          if (
+            Number(latestFuzzy.version) !== input.expectedFuzzy.version
+            || latestFuzzy.content !== input.expectedFuzzy.content
+            || (latestFuzzy.topic ?? '').trim() !== input.expectedFuzzy.topic.trim()
+            || latestTagsJson !== expectedTagsJson
           ) {
             failureReason = 'fuzzy_missing_or_changed';
             return false;
@@ -672,7 +856,7 @@ export class MemoryStore {
         }
 
         const selectMember = db.prepare(
-          `SELECT status, record_kind AS recordKind, tier, cooldown_until AS cooldownUntil, version, content
+          `SELECT status, record_kind AS recordKind, tier, topic, cooldown_until AS cooldownUntil, version, content
            FROM memory_records WHERE namespace = ? AND id = ?`,
         );
         const changed: string[] = [];
@@ -681,11 +865,14 @@ export class MemoryStore {
             status: string;
             recordKind: string;
             tier: string;
+            topic: string | null;
             cooldownUntil: string | null;
             version: number;
             content: string;
           } | undefined;
           const latestCooldown = latest?.cooldownUntil ?? undefined;
+          const topicMismatch = expected.topic !== undefined
+            && (latest?.topic ?? '').trim() !== expected.topic.trim();
           if (
             !latest
             || latest.status !== 'active'
@@ -693,6 +880,7 @@ export class MemoryStore {
             || Number(latest.version) !== expected.version
             || latest.content !== expected.content
             || normalizeMemoryTier(latest.tier, 'atomic') !== expected.tier
+            || topicMismatch
             || latestCooldown !== (expected.cooldownUntil ?? undefined)
           ) {
             changed.push(expected.id);
@@ -712,6 +900,7 @@ export class MemoryStore {
           this.linkFuzzyMembersInDb(db, fuzzyRecord.id, input.linkMemberIds, {
             foldMembers: input.foldMembers !== false,
             now: input.now,
+            exactIdsOnly: true,
           });
         }
         if (input.cluster) {
@@ -751,10 +940,15 @@ export class MemoryStore {
       const synthesisMode = normalizeSynthesisMode(input.synthesisMode) ?? null;
       const cooldownUntil = input.cooldownUntil?.trim() ? input.cooldownUntil.trim() : null;
       const supersededBy = input.supersededBy ? requireText(input.supersededBy, 'supersededBy') : null;
+      const occurredAt = normalizeIsoTimestamp(input.occurredAt, 'occurredAt');
+      const hasExplicitOccurredAt = occurredAt !== null;
+      const validUntil = normalizeIsoTimestamp(input.validUntil, 'validUntil');
+      const hasExplicitValidUntil = validUntil !== null;
       const embedding = input.embedding ?? await this.embed?.(content);
       return {
         id: requireText(input.id ?? randomUUID(), 'id'), content, priority, status, supersededBy,
         recordKind, tier, topic, tags, tagsJson, synthesisMode, cooldownUntil,
+        occurredAt, hasExplicitOccurredAt, validUntil, hasExplicitValidUntil,
         type: requireText(input.type ?? (recordKind === 'fuzzy' ? 'fuzzy_summary' : 'episodic'), 'type'),
         scene: input.scene ?? '', session: input.session ?? '',
         sourceIds: JSON.stringify(input.sourceMessageIds ?? []),
@@ -767,6 +961,8 @@ export class MemoryStore {
     return transaction(db, () => {
       if (advance && !advance(db)) return undefined;
       const saved = prepared.map(input => {
+      const effectiveOccurredAt = input.occurredAt ?? now;
+      const effectiveValidUntil = input.validUntil ?? (input.status === 'superseded' ? now : null);
       // 覆盖前保留旧版本正文，仅在内容性字段变化时归档（重新嵌入不产生历史）。
       this.archive(db, input.id, now, 'update',
         `AND (content, type, scene, session, priority, source_ids, status, superseded_by) IS NOT (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -775,8 +971,9 @@ export class MemoryStore {
         INSERT INTO memory_records (
           namespace, id, content, type, scene, session, priority, status, superseded_by,
           tier, record_kind, topic, tags_json, synthesis_mode, tier_updated_at, cooldown_until,
-          source_ids, created_at, updated_at, version, vector, dimensions
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          occurred_at, valid_until,
+          creation_token, source_ids, created_at, updated_at, version, vector, dimensions
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT (namespace, id) DO UPDATE SET
           content=excluded.content, type=excluded.type, scene=excluded.scene, session=excluded.session,
           priority=excluded.priority, status=excluded.status, superseded_by=excluded.superseded_by,
@@ -784,6 +981,10 @@ export class MemoryStore {
           tags_json=excluded.tags_json, synthesis_mode=excluded.synthesis_mode,
           tier_updated_at=CASE WHEN memory_records.tier != excluded.tier THEN excluded.tier_updated_at ELSE COALESCE(memory_records.tier_updated_at, excluded.tier_updated_at) END,
           cooldown_until=excluded.cooldown_until,
+          occurred_at=CASE WHEN ? = 1 THEN excluded.occurred_at ELSE COALESCE(memory_records.occurred_at, excluded.occurred_at) END,
+          valid_until=CASE WHEN excluded.status = 'active' AND ? = 0 THEN NULL ELSE COALESCE(excluded.valid_until, memory_records.valid_until) END,
+          creation_token=CASE WHEN memory_records.status != 'active' AND excluded.status = 'active' THEN excluded.creation_token ELSE memory_records.creation_token END,
+          created_at=CASE WHEN memory_records.status != 'active' AND excluded.status = 'active' THEN excluded.created_at ELSE memory_records.created_at END,
           source_ids=excluded.source_ids, updated_at=excluded.updated_at,
           version=memory_records.version+1, vector=excluded.vector, dimensions=excluded.dimensions
         WHERE (memory_records.content, memory_records.type, memory_records.scene, memory_records.session,
@@ -794,12 +995,19 @@ export class MemoryStore {
           excluded.priority, excluded.status, excluded.superseded_by,
           excluded.tier, excluded.record_kind, excluded.topic, excluded.tags_json,
           excluded.synthesis_mode, excluded.cooldown_until, excluded.source_ids, excluded.vector)
+          OR (? = 1 AND memory_records.occurred_at IS NOT excluded.occurred_at)
+          OR (? = 1 AND memory_records.valid_until IS NOT excluded.valid_until)
         RETURNING key
       `).get(this.namespace, input.id, input.content, input.type, input.scene, input.session,
         input.priority, input.status, input.supersededBy,
         input.tier, input.recordKind, input.topic, input.tagsJson, input.synthesisMode, now, input.cooldownUntil,
-        input.sourceIds, now, now,
-        input.vector && JSON.stringify(input.vector), input.vector?.length ?? null);
+        effectiveOccurredAt, effectiveValidUntil,
+        randomUUID(), input.sourceIds, now, now,
+        input.vector && JSON.stringify(input.vector), input.vector?.length ?? null,
+        input.hasExplicitOccurredAt ? 1 : 0,
+        input.hasExplicitValidUntil ? 1 : 0,
+        input.hasExplicitOccurredAt ? 1 : 0,
+        input.hasExplicitValidUntil ? 1 : 0);
       const key = row?.key ?? db.prepare('SELECT key FROM memory_records WHERE namespace = ? AND id = ?')
         .get(this.namespace, input.id)?.key;
       if (typeof key === 'number' && input.evidence) {
@@ -828,6 +1036,37 @@ export class MemoryStore {
               WHEN memory_usage.content_hash != excluded.content_hash THEN excluded.content_changed_at
               ELSE memory_usage.content_changed_at
             END`).run(key, computeUsageContentHash(input.content), now);
+        if (input.status === 'active') {
+          indexMemoryGraphRecord(db, {
+            namespace: this.namespace,
+            memoryKey: key,
+            recordId: input.id,
+            type: input.type,
+            session: input.session,
+            content: input.content,
+            topic: input.topic,
+            tags: input.tags,
+            exactValues: [...input.exactValues],
+            occurredAt: effectiveOccurredAt,
+            supersededBy: input.supersededBy,
+            now,
+          });
+        } else if (input.supersededBy) {
+          indexMemoryGraphRecord(db, {
+            namespace: this.namespace,
+            memoryKey: key,
+            recordId: input.id,
+            type: input.type,
+            session: input.session,
+            content: input.content,
+            topic: input.topic,
+            tags: input.tags,
+            exactValues: [...input.exactValues],
+            occurredAt: effectiveOccurredAt,
+            supersededBy: input.supersededBy,
+            now,
+          });
+        }
       }
       return this.get(input.id, { trackUsage: false })!;
     });
@@ -856,9 +1095,15 @@ export class MemoryStore {
     let writer: DatabaseSync | undefined;
     try {
       writer = openDb(this.filePath);
-      ensureUsageSchema(writer);
-      ensureHierarchySchema(writer);
-      transaction(writer, () => run(writer!));
+      transaction(writer, () => {
+        ensureRecordLifecycleSchema(writer!);
+        ensureUsageSchema(writer!);
+        ensureHierarchySchema(writer!);
+        run(writer!);
+      });
+      // 只读连接可能已缓存旧结构；迁移后重新探测。
+      this.columnCache.clear();
+      this.tableNames = undefined;
     } catch (error) {
       // 只读目录或锁冲突时降级保留检索可用性，其余异常打印告警。
       this.warnUsageFailure(error);
@@ -1209,7 +1454,7 @@ export class MemoryStore {
       SELECT pf.id AS fuzzyId
       FROM memory_fuzzy_members fm
       JOIN memory_records pf ON pf.key = fm.fuzzy_key
-      WHERE fm.member_key = ? ${stateSql} AND pf.status = 'active'
+      WHERE fm.member_key = ? ${stateSql} ${this.tableColumns('memory_records').has('status') ? "AND pf.status = 'active'" : ''}
       ORDER BY pf.id ASC
     `).all(...args) as Array<{ fuzzyId: string }>;
     return rows.map(row => row.fuzzyId);
@@ -1219,9 +1464,15 @@ export class MemoryStore {
     db: DatabaseSync,
     fuzzyId: string,
     memberIds: readonly string[],
-    options: { foldMembers?: boolean; now?: string } = {},
+    options: { foldMembers?: boolean; now?: string; exactIdsOnly?: boolean } = {},
   ): number {
-    const fuzzy = this.resolveRecordKey(fuzzyId);
+    const resolveTarget = (idOrPrefix: string) => {
+      const resolved = this.resolveRecordKey(idOrPrefix);
+      if (!resolved) return undefined;
+      if (options.exactIdsOnly && resolved.id !== idOrPrefix) return undefined;
+      return resolved;
+    };
+    const fuzzy = resolveTarget(fuzzyId);
     if (!fuzzy) throw new InputError(`Fuzzy memory not found: ${fuzzyId}`);
     const now = options.now ?? new Date().toISOString();
     const foldMembers = options.foldMembers !== false;
@@ -1239,7 +1490,7 @@ export class MemoryStore {
       WHERE key = ? AND record_kind = 'atomic' AND status = 'active'
     `);
     for (const memberId of [...new Set(memberIds)]) {
-      const member = this.resolveRecordKey(memberId);
+      const member = resolveTarget(memberId);
       if (!member || member.key === fuzzy.key || member.recordKind !== 'atomic') continue;
       upsertEdge.run(fuzzy.key, member.key, now);
       if (foldMembers) foldMember.run(now, member.key);
@@ -1381,7 +1632,7 @@ export class MemoryStore {
     const rows = this.db!.prepare(`
       SELECT id, tier, record_kind AS recordKind, topic, tags_json AS tagsJson
       FROM memory_records
-      WHERE namespace = ? AND status = 'active' AND topic != ''
+      WHERE namespace = ? ${cols.has('status') ? "AND status = 'active'" : ''} AND topic != ''
       ORDER BY topic ASC, id ASC
     `).all(this.namespace) as Array<{
       id: string; tier: string; recordKind: string; topic: string; tagsJson: string;
@@ -1503,7 +1754,7 @@ export class MemoryStore {
   private filterWhere(
     options: Pick<
       MemorySearchOptions,
-      'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId'
+      'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId' | 'occurredAfter' | 'occurredBefore'
     >,
   ): {
     where: string;
@@ -1570,6 +1821,21 @@ export class MemoryStore {
       clauses.push(`EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE lower(value) = lower(?))`);
       args.push(options.tag.trim());
     }
+    const occurredCol = cols.has('occurred_at') ? 'COALESCE(m.occurred_at, m.created_at)' : 'm.created_at';
+    if (options.occurredAfter !== undefined) {
+      const afterIso = normalizeIsoTimestamp(options.occurredAfter, 'occurredAfter');
+      if (afterIso) {
+        clauses.push(`${occurredCol} >= ?`);
+        args.push(afterIso);
+      }
+    }
+    if (options.occurredBefore !== undefined) {
+      const beforeIso = normalizeIsoTimestamp(options.occurredBefore, 'occurredBefore');
+      if (beforeIso) {
+        clauses.push(`${occurredCol} <= ?`);
+        args.push(beforeIso);
+      }
+    }
     return { where: clauses.join(' AND '), args };
   }
 
@@ -1607,7 +1873,7 @@ export class MemoryStore {
     const shouldDecay = options.applyDecay !== false;
     const nowMs = options.nowMs ?? Date.now();
     const isWithinFuzzy = options.withinFuzzyId !== undefined;
-    const finalize = async (strategy: 'exact' | 'fts' | 'embedding' | 'hybrid', hits: Hit[]) => {
+    const finalize = async (strategy: 'exact' | 'fts' | 'embedding' | 'graph' | 'temporal' | 'hybrid', hits: Hit[]) => {
       let pageHits = hits.slice(0, limit);
       if (options.expandFuzzy && !isWithinFuzzy && pageHits.some(item => item.recordKind === 'fuzzy')) {
         const expandLimit = options.expandLimit ?? 3;
@@ -1675,23 +1941,74 @@ export class MemoryStore {
           if (candidateLimit >= 0 && rawResults.length === candidateLimit) break;
         }
       }
-      if (!shouldDecay || !rawResults.length) {
-        return finalize('exact', rawResults);
+      const expandExactGraph = options.enableGraph !== false && !isWithinFuzzy && (options.graphHops ?? 2) > 0
+        && rawResults.length > 0 && this.hasTables('memory_entities', 'memory_links');
+      const exactExpanded: Hit[] = [];
+      if (expandExactGraph) {
+        const seedIds = [...new Set(rawResults.slice(0, 8).map(item => item.id))];
+        const placeholders = seedIds.map(() => '?').join(',');
+        const keyRows = db.prepare(
+          `SELECT id, key FROM memory_records WHERE namespace = ? AND id IN (${placeholders})`,
+        ).all(this.namespace, ...seedIds) as Array<{ id: string; key: number }>;
+        const seedKeys = keyRows.map(row => ({ key: row.key, score: 1 }));
+        if (seedKeys.length) {
+          const graphHits = traverseMemoryGraph(db, {
+            namespace: this.namespace,
+            whereSql: where,
+            whereArgs: args,
+            seedKeys,
+            maxHops: options.graphHops ?? 2,
+            allowedLinkTypes: ['causal', 'entity'],
+          });
+          if (graphHits.length) {
+            const existingIds = new Set(rawResults.map(item => item.id));
+            const hitByKey = new Map(graphHits.map(item => [item.key, item]));
+            const keys = graphHits.map(item => item.key);
+            const gPlaceholders = keys.map(() => '?').join(',');
+            const gRows = db.prepare(
+              `SELECT ${fields}, m.key AS _memKey FROM memory_records m WHERE m.key IN (${gPlaceholders})`,
+            ).all(...keys) as Array<Row & { _memKey: number }>;
+            for (const { _memKey, ...row } of gRows) {
+              const rec = record(row);
+              if (existingIds.has(rec.id)) continue;
+              const gHit = hitByKey.get(_memKey);
+              if (!gHit) continue;
+              exactExpanded.push({
+                ...rec,
+                score: Math.min(0.85, gHit.score * 0.85),
+                hop: gHit.hop,
+                via: gHit.via,
+                linkType: gHit.linkType,
+              });
+            }
+            exactExpanded.sort((a, b) => b.score - a.score || (a.hop ?? 0) - (b.hop ?? 0) || a.id.localeCompare(b.id));
+          }
+        }
       }
-      const usageMap = this.getUsageMap(rawResults.map(item => item.id));
+      const combinedExact = exactExpanded.length ? [...rawResults, ...exactExpanded] : rawResults;
+      if (!shouldDecay || !combinedExact.length) {
+        return finalize('exact', exactExpanded.length ? combinedExact.slice(offset, offset + take) : combinedExact);
+      }
+      const usageMap = this.getUsageMap(combinedExact.map(item => item.id));
       const factorOf = factorFor(usageMap);
-      const ranked = rawResults
-        .map(item => ({ ...item, score: factorOf(item) }))
+      const exactIdSet = new Set(rawResults.map(item => item.id));
+      const ranked = combinedExact
+        .map(item => ({ ...item, score: item.score * factorOf(item) }))
         .sort((a, b) =>
+          Number(exactIdSet.has(b.id)) - Number(exactIdSet.has(a.id)) ||
           b.score - a.score || b.priority - a.priority || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
       return finalize('exact', ranked.slice(offset, offset + take));
     }
     const embedding = options.embedding ?? await this.embed?.(text);
     const vector = embedding === undefined ? undefined : normalized(embedding);
     const expression = buildFtsQuery(text);
-    const rerankInJs = Boolean(vector) || shouldDecay;
-    // 分页或启用时间衰减重排时先读取足够候选，再按衰减后得分统一排序切片。
-    const candidates = rerankInJs ? (options.page === undefined ? limit * 3 : -1) : take;
+    const hasGraphTables = options.enableGraph !== false && !isWithinFuzzy && this.hasTables('memory_entities', 'memory_links');
+    const temporalCue = !isWithinFuzzy ? extractTemporalCue(text) : undefined;
+    const hasExplicitTemporalFilter = options.occurredAfter !== undefined || options.occurredBefore !== undefined;
+    const useTemporalArm = !isWithinFuzzy && (Boolean(temporalCue) || hasExplicitTemporalFilter);
+    const rerankInJs = Boolean(vector) || shouldDecay || hasGraphTables || useTemporalArm;
+    // 分页或启用时间衰减/多路重排时先读取足够候选，再统一排序切片。
+    const candidates = rerankInJs ? (options.page === undefined ? Math.max(limit * 3, 24) : -1) : take;
     const rawKeyword: Hit[] = expression ? (db.prepare(`
       SELECT ${fields}, bm25(memory_fts) AS rank FROM memory_fts
       JOIN memory_records m ON m.key = memory_fts.rowid
@@ -1712,7 +2029,90 @@ export class MemoryStore {
       rawSemantic.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
       if (candidates >= 0) rawSemantic.length = Math.min(candidates, rawSemantic.length);
     }
-    const usageIds = [...new Set([...rawKeyword, ...rawSemantic].map(item => item.id))];
+
+    // 3) Graph arm: 实体锚点 + 因果/实体/时序边有界扩散
+    const rawGraph: Hit[] = [];
+    if (hasGraphTables) {
+      const queryEntities = [
+        ...extractQueryEntities(text),
+        ...(options.seedEntities?.length ? normalizeSeedEntities(options.seedEntities) : []),
+      ];
+      const seedIds = [...new Set([...rawKeyword.slice(0, 8), ...rawSemantic.slice(0, 8)].map(item => item.id))];
+      const seedScoreById = new Map<string, number>();
+      for (const item of [...rawKeyword.slice(0, 8), ...rawSemantic.slice(0, 8)]) {
+        seedScoreById.set(item.id, Math.max(seedScoreById.get(item.id) ?? 0, item.score));
+      }
+      const seedKeys: Array<{ key: number; score: number }> = [];
+      if (seedIds.length) {
+        const placeholders = seedIds.map(() => '?').join(',');
+        const keyRows = db.prepare(
+          `SELECT id, key FROM memory_records WHERE namespace = ? AND id IN (${placeholders})`,
+        ).all(this.namespace, ...seedIds) as Array<{ id: string; key: number }>;
+        for (const row of keyRows) {
+          seedKeys.push({ key: row.key, score: Math.min(1, Math.max(0.3, seedScoreById.get(row.id) ?? 0.6)) });
+        }
+      }
+      if (queryEntities.length || seedKeys.length) {
+        const graphHits = traverseMemoryGraph(db, {
+          namespace: this.namespace,
+          whereSql: where,
+          whereArgs: args,
+          seedKeys,
+          queryEntities,
+          maxHops: options.graphHops ?? 2,
+        });
+        if (graphHits.length) {
+          const hitByKey = new Map(graphHits.map(item => [item.key, item]));
+          const keys = graphHits.map(item => item.key);
+          const placeholders = keys.map(() => '?').join(',');
+          const rows = db.prepare(
+            `SELECT ${fields}, m.key AS _memKey FROM memory_records m WHERE m.key IN (${placeholders})`,
+          ).all(...keys) as Array<Row & { _memKey: number }>;
+          for (const { _memKey, ...row } of rows) {
+            const gHit = hitByKey.get(_memKey);
+            if (!gHit) continue;
+            rawGraph.push({
+              ...record(row),
+              score: gHit.score,
+              hop: gHit.hop,
+              via: gHit.via,
+              linkType: gHit.linkType,
+            });
+          }
+          rawGraph.sort((a, b) => b.score - a.score || (a.hop ?? 0) - (b.hop ?? 0) || a.id.localeCompare(b.id));
+          if (candidates >= 0) rawGraph.length = Math.min(candidates, rawGraph.length);
+        }
+      }
+    }
+
+    // 4) Temporal arm: 仅在查询含显式日期或时间窗过滤时动态启用
+    const rawTemporal: Hit[] = [];
+    if (useTemporalArm) {
+      const cols = this.tableColumns('memory_records');
+      const occurredExpr = cols.has('occurred_at') ? 'COALESCE(m.occurred_at, m.created_at)' : 'm.created_at';
+      const timeWhere = temporalCue
+        ? `${where} AND ${occurredExpr} >= ? AND ${occurredExpr} <= ?`
+        : where;
+      const timeArgs = temporalCue ? [...args, temporalCue.startIso, temporalCue.endIso] : [...args];
+      const rows = db.prepare(
+        `SELECT ${fields} FROM memory_records m WHERE ${timeWhere} ORDER BY ${occurredExpr} DESC, m.id ASC LIMIT ?`,
+      ).all(...timeArgs, candidates >= 0 ? candidates : 100) as Row[];
+      const targetMs = temporalCue?.targetMs ?? nowMs;
+      for (const row of rows) {
+        const rec = record(row);
+        const recMs = Date.parse(rec.occurredAt ?? rec.createdAt);
+        const distDays = Number.isFinite(recMs) ? Math.abs(recMs - targetMs) / 86_400_000 : 30;
+        const score = 1 / (1 + distDays / 7);
+        rawTemporal.push({ ...rec, score });
+      }
+      rawTemporal.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    }
+
+    const keywordIdSet = new Set(rawKeyword.map(item => item.id));
+    const graphAddsNovelty = rawGraph.some(item => !keywordIdSet.has(item.id) || (item.hop ?? 0) > 0);
+    const effectiveGraph = graphAddsNovelty || !rawKeyword.length ? rawGraph : [];
+
+    const usageIds = [...new Set([...rawKeyword, ...rawSemantic, ...effectiveGraph, ...rawTemporal].map(item => item.id))];
     const usageMap = shouldDecay && usageIds.length ? this.getUsageMap(usageIds) : new Map<string, KnowledgeUsageRecord>();
     const factorOf = factorFor(usageMap);
     const applyDecay = (hits: Hit[]) => shouldDecay
@@ -1721,14 +2121,160 @@ export class MemoryStore {
       : hits;
     const keyword = applyDecay(rawKeyword);
     const semantic = applyDecay(rawSemantic);
-    if (keyword.length && semantic.length) {
-      const merged = rrfMerge([keyword, semantic], item => item.id)
-        .map(({ rrfScore, ...item }) => ({ ...item, score: rrfScore * factorOf(item) }))
+    const graph = applyDecay(effectiveGraph);
+    const temporal = applyDecay(rawTemporal);
+
+    const activeArms = [
+      { name: 'fts' as const, hits: keyword },
+      { name: 'embedding' as const, hits: semantic },
+      { name: 'graph' as const, hits: graph },
+      { name: 'temporal' as const, hits: temporal },
+    ].filter(arm => arm.hits.length > 0);
+
+    if (activeArms.length >= 2) {
+      const graphMetaById = new Map(graph.map(item => [item.id, { hop: item.hop, via: item.via, linkType: item.linkType }]));
+      const merged = rrfMerge(activeArms.map(arm => arm.hits), item => item.id)
+        .map(({ rrfScore, ...item }) => {
+          const gMeta = !keywordIdSet.has(item.id) ? graphMetaById.get(item.id) : undefined;
+          return {
+            ...item,
+            ...(gMeta?.hop !== undefined ? { hop: gMeta.hop } : {}),
+            ...(gMeta?.via ? { via: gMeta.via } : {}),
+            ...(gMeta?.linkType ? { linkType: gMeta.linkType } : {}),
+            score: rrfScore * factorOf(item),
+          };
+        })
         .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
       return finalize('hybrid', merged.slice(offset, offset + take));
     }
     if (semantic.length) return finalize('embedding', semantic.slice(offset, offset + take));
+    if (graph.length && !keyword.length) return finalize('graph', graph.slice(offset, offset + take));
+    if (temporal.length && !keyword.length) return finalize('temporal', temporal.slice(offset, offset + take));
     return finalize('fts', rerankInJs ? keyword.slice(offset, offset + take) : keyword);
+  }
+
+  /**
+   * 幂等补建存量记忆的实体与图边索引。
+   */
+  backfillGraph(): { indexed: number } {
+    const db = this.writableDb();
+    return transaction(db, () => backfillMemoryGraph(db, this.namespace));
+  }
+
+  /**
+   * 读取单条记忆在内存图中的直接关联邻居（因果、实体、时序、替代边）。
+   */
+  getGraphNeighbors(id: string): Array<{
+    id: string;
+    type: string;
+    linkType: MemoryLinkType;
+    weight: number;
+    via?: string;
+    content: string;
+  }> {
+    if (!this.hasTables('memory_records', 'memory_links')) return [];
+    const target = this.resolveRecordKey(id);
+    if (!target) return [];
+    const cols = this.tableColumns('memory_records');
+    const rows = this.db!.prepare(`
+      SELECT m.id, m.type, m.content, ml.link_type AS linkType, ml.weight, ml.via
+      FROM memory_links ml
+      JOIN memory_records m ON m.key = CASE WHEN ml.from_key = ? THEN ml.to_key ELSE ml.from_key END
+      WHERE (ml.from_key = ? OR ml.to_key = ?) AND m.namespace = ? ${cols.has('status') ? "AND m.status = 'active'" : ''}
+      ORDER BY ml.weight DESC, m.updated_at DESC
+      LIMIT 20
+    `).all(target.key, target.key, target.key, this.namespace) as Array<{
+      id: string; type: string; content: string; linkType: MemoryLinkType; weight: number; via: string | null;
+    }>;
+    return rows.map(row => ({
+      id: row.id,
+      type: row.type,
+      linkType: row.linkType,
+      weight: row.weight,
+      ...(row.via ? { via: row.via } : {}),
+      content: row.content,
+    }));
+  }
+
+  /**
+   * 通过外部实体锚点（如 CodeGraph 命中的文件路径或符号名）直接检索关联记忆并支持 1–2 跳扩散。
+   */
+  searchByEntities(
+    rawEntities: readonly string[],
+    options: Pick<MemorySearchOptions, 'limit' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'occurredAfter' | 'occurredBefore' | 'graphHops' | 'nowMs' | 'applyDecay'> = {},
+  ): Hit[] {
+    if (!rawEntities.length || !this.hasTables('memory_records', 'memory_entities', 'memory_links', 'memory_literals', 'memory_sources')) {
+      return [];
+    }
+    const queryEntities = normalizeSeedEntities(rawEntities);
+    if (!queryEntities.length) return [];
+    const db = this.db!;
+    const { where, args } = this.filterWhere(options);
+    const graphHits = traverseMemoryGraph(db, {
+      namespace: this.namespace,
+      whereSql: where,
+      whereArgs: args,
+      queryEntities,
+      maxHops: options.graphHops ?? 1,
+    });
+    if (!graphHits.length) return [];
+    const limit = searchLimit(options.limit);
+    const hitByKey = new Map(graphHits.map(item => [item.key, item]));
+    const keys = graphHits.map(item => item.key);
+    const placeholders = keys.map(() => '?').join(',');
+    const rows = db.prepare(
+      `SELECT ${this.selectRecordFields}, m.key AS _memKey FROM memory_records m WHERE m.key IN (${placeholders})`,
+    ).all(...keys) as Array<Row & { _memKey: number }>;
+    const shouldDecay = options.applyDecay !== false;
+    const nowMs = options.nowMs ?? Date.now();
+    const rawHits: Hit[] = [];
+    for (const { _memKey, ...row } of rows) {
+      const gHit = hitByKey.get(_memKey);
+      if (!gHit) continue;
+      rawHits.push({
+        ...record(row),
+        score: gHit.score,
+        hop: gHit.hop,
+        via: gHit.via,
+        linkType: gHit.linkType,
+      });
+    }
+    const usageMap = shouldDecay && rawHits.length ? this.getUsageMap(rawHits.map(item => item.id)) : new Map<string, KnowledgeUsageRecord>();
+    const ranked = rawHits.map(item => {
+      if (!shouldDecay) return item;
+      const usage = usageMap.get(item.id);
+      const decay = computeDecayFactor({
+        kind: item.recordKind === 'fuzzy' ? 'fuzzy' : 'episodic',
+        contentChangedAt: usage?.contentChangedAt ?? item.updatedAt,
+        readCount: usage?.readCount ?? 0,
+        helpfulCount: usage?.helpfulCount ?? 0,
+        ineffectiveCount: usage?.ineffectiveCount ?? 0,
+        conflictCount: usage?.conflictCount ?? 0,
+        nowMs,
+      });
+      return { ...item, score: item.score * decay * computeTierWeight(item.tier) };
+    }).sort((a, b) => b.score - a.score || (a.hop ?? 0) - (b.hop ?? 0) || a.id.localeCompare(b.id));
+    return ranked.slice(0, limit);
+  }
+
+  upsertObservation(record: LivingObservationRecord): void {
+    const db = this.writableDb();
+    transaction(db, () => upsertObservationInDb(db, this.namespace, record));
+  }
+
+  listObservations(options: { status?: 'active' | 'archived' | 'all'; topic?: string; limit?: number } = {}): LivingObservationRecord[] {
+    if (!this.db) return [];
+    return listObservationsInDb(this.db, this.namespace, options);
+  }
+
+  getObservation(idOrTopic: string): LivingObservationRecord | undefined {
+    if (!this.db) return undefined;
+    return getObservationInDb(this.db, this.namespace, idOrTopic);
+  }
+
+  searchObservations(query: string, limit = 5): Array<LivingObservationRecord & { score: number }> {
+    if (!this.db) return [];
+    return searchObservationsInDb(this.db, this.namespace, query, limit);
   }
 
   async extract(messages: ConversationMessage[], options: ExtractionOptions): Promise<MemoryRecord[]> {
@@ -1801,7 +2347,9 @@ export async function extractMemoryInputs(messages: ConversationMessage[], optio
   const session = requireText(options.session, 'session');
   if (!messages.length) return [];
   const ids = validateConversationMessages(messages);
-  const agentMemoryPrompt = options.agentMemoryPrompt ?? getExtractMemoriesAgentPrompt(options.mode);
+  const agentMemoryPrompt = options.agentMemoryPrompt ?? getExtractMemoriesAgentPrompt(options.mode, {
+    ...(options.mission ? { mission: options.mission } : {}),
+  });
   const useL1Prompt = !options.systemPrompt && agentMemoryPrompt.kind === 'memory-extract';
   const formatHint = agentMemoryPrompt.kind === 'closeout-harvest'
     ? 'Return ONLY a JSON array shaped like [{"memories":[{"type":"work_method","content":"...","source_message_ids":["exact supplied ID"]}]}] or []. Allowed types: work_method, constraint, workflow_issue, deterministic_check.'
@@ -1905,12 +2453,24 @@ function parseExtraction(raw: string, session: string, messageIds: Set<string>):
       const tags = Array.isArray(memory.tags)
         ? normalizeTags(memory.tags.filter((item): item is string => typeof item === 'string'))
         : undefined;
+      const meta = memory.metadata && typeof memory.metadata === 'object' && !Array.isArray(memory.metadata)
+        ? memory.metadata as Record<string, unknown>
+        : undefined;
+      const tryIso = (rawVal: unknown): string | undefined => {
+        if (typeof rawVal !== 'string' || !rawVal.trim()) return undefined;
+        const ms = Date.parse(rawVal.trim());
+        return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+      };
+      const occurredAt = tryIso(memory.occurred_at) ?? tryIso(meta?.activity_start_time);
+      const validUntil = tryIso(memory.valid_until) ?? tryIso(meta?.activity_end_time);
       return {
         id, content, type, session, sourceMessageIds,
         scene: typeof scene.scene_name === 'string' ? scene.scene_name : '',
         priority: typeof memory.priority === 'number' ? memory.priority : undefined,
         ...(topic ? { topic } : {}),
         ...(tags?.length ? { tags } : {}),
+        ...(occurredAt ? { occurredAt } : {}),
+        ...(validUntil ? { validUntil } : {}),
       };
     });
   });

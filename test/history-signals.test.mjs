@@ -394,8 +394,20 @@ test('session review --no-llm returns deterministic signals from native runs and
 
 test('noise filter skips assistant/tool_call ERROR_PATTERN and preserves multi-signal anchors & --role parity', async t => {
   const f = await makeFixture(t);
-  // Add an assistant message mentioning SyntaxError and a tool_call editing TypeError (not actual errors!)
+  // Add an assistant message mentioning SyntaxError, a tool_call editing TypeError, and injected AGENTS.md / system-reminder user blocks
   await appendFile(f.codexPath, [
+    JSON.stringify({
+      timestamp: '2026-11-24T01:05:50Z',
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nNever do wrong or instead.\n</INSTRUCTIONS>' },
+          { type: 'input_text', text: '<system-reminder>wrong instruction reminder</system-reminder>' },
+        ],
+      },
+    }),
     JSON.stringify({
       timestamp: '2026-11-24T01:06:00Z',
       type: 'response_item',
@@ -415,6 +427,29 @@ test('noise filter skips assistant/tool_call ERROR_PATTERN and preserves multi-s
   // Only the real function_call_output error (not edit_file tool_call or assistant summary!)
   assert.equal(codexErrors.total, 1);
   assert.match(codexErrors.results[0].snippet, /missing contract_version/);
+
+  const userCorrections = await f.runJson(['history', 'search', '--host', 'codex', '--role', 'user', '--source', 'signals']);
+  assert.equal(userCorrections.total, 1);
+  assert.doesNotMatch(userCorrections.results[0].snippet, /AGENTS\.md|system-reminder/);
+
+  // Pre-existing polluted transcript rows in history-signals.db are also filtered during signal queries
+  const sdb = new DatabaseSync(join(f.root, '.evolve', 'history-signals.db'));
+  try {
+    sdb.prepare(`
+      INSERT INTO history_signals (id, source_kind, host, session, anchor, signal_type, summary, snippet, skill_id, timestamp, evidence, created_at)
+      VALUES (?, 'transcript', 'codex', 'legacy-sess', 'codex:legacy-sess:0', 'user_correction', ?, ?, NULL, ?, '["codex:legacy-sess:0"]', ?)
+    `).run(
+      'polluted-sig-1',
+      '# AGENTS.md instructions <INSTRUCTIONS> # Codex Code Guidelines wrong instead',
+      '# AGENTS.md instructions <INSTRUCTIONS> # Codex Code Guidelines wrong instead',
+      '2026-11-24T01:05:00Z',
+      '2026-11-24T01:05:00Z',
+    );
+  } finally {
+    sdb.close();
+  }
+  const afterPollutedInsert = await f.runJson(['history', 'search', '--host', 'codex', '--role', 'user', '--source', 'signals']);
+  assert.equal(afterPollutedInsert.total, 1);
 
   const allErrors = await f.runJson(['history', 'search', '--host', 'codex', '--role', 'error', '--source', 'all']);
   assert.equal(allErrors.total, 1);
