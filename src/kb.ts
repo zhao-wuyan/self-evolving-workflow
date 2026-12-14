@@ -11,7 +11,6 @@ import type {
   MemorySynthesisMode, MemoryTier, MemoryTierPromotionEvent, MemoryTopicSummary,
 } from './memory.js';
 import type { MemoryReader } from './memory-reader.js';
-import { classifyMemoryDynamic, maybeAutoConsolidate } from './memory-consolidate.js';
 import type { LivingObservationRecord } from './living-observations.js';
 import { classifyMemoryDynamic, loadKnownTaxonomy, maybeAutoConsolidate } from './memory-consolidate.js';
 import { rrfMerge } from './upstream/search-utils.js';

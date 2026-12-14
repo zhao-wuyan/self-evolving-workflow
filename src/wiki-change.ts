@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { stringify } from 'yaml';
 import {
   evolveDir, InputError, LEGACY_AGENT_MEMORY_DIR, NotFoundError, RM_RETRY_OPTIONS, openDb,
@@ -13,7 +13,6 @@ import { findHeuristicConflicts, type ConflictMatch } from './knowledge-conflict
 import { parseFrontmatter } from './upstream/frontmatter.js';
 import { unionSources } from './upstream/merge.js';
 import { readWikiEntryMetadata } from './wiki-entry.js';
-import type { WikiIndexTarget } from './wiki-pages.js';
 import type { WikiApproval } from './openviking/types.js';
 import { readWikiPages, type WikiIndexTarget } from './wiki-pages.js';
 
@@ -30,12 +29,6 @@ interface Change {
   review?: { relationship: 'overlap' | 'conflict' | 'independent'; rationale: string; related: string[] };
 }
 
-interface StoredChange {
-  payload?: unknown;
-  state?: unknown;
-  entry?: unknown;
-  applied_at?: unknown;
-}
 
 function hash(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -141,7 +134,10 @@ function collectPromotionWarnings(
   ];
 }
 
-function readChange(id: string, row: StoredChange): { change: Change; state: State; appliedAt: unknown } {
+function readChange(id: string, row: Record<string, SQLOutputValue> | undefined): { change: Change; state: State; appliedAt: unknown } {
+  if (!row || typeof row.payload !== 'string' || typeof row.entry !== 'string' || typeof row.state !== 'string') {
+    throw new InputError(`Invalid stored Wiki change: ${id}`);
+  }
   const payload = requireText(row.payload, 'Wiki change payload');
   if (hash(payload) !== id) throw new InputError(`Wiki change payload did not match its ID: ${id}`);
   const change = object(JSON.parse(payload), 'Wiki change') as unknown as Change;
@@ -378,22 +374,6 @@ export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidenc
         ...(decision ? { review: decision } : {}),
       };
       return saveChange(wiki, db, change, before);
-      const payload = JSON.stringify(change);
-      const id = hash(payload);
-      const previous = db.prepare('SELECT * FROM wiki_changes WHERE id = ?').get(id);
-      if (previous) {
-        const existing = readChange(id, previous);
-        return preview(id, existing.change, existing.state, existing.appliedAt, warnings);
-      }
-      if (operation === 'create' && before !== null && before !== after) {
-        throw new InputError(`Wiki entry already exists: ${draft.entry}`);
-      }
-      if (operation !== 'create' && before === after) throw new InputError('Wiki change has no effect');
-      if (operation !== 'retire') assertUniqueContent(wiki, draft.entry, after);
-      db.prepare('INSERT INTO wiki_changes VALUES (?, ?, ?, ?, ?, NULL)').run(
-        id, change.entry, payload, 'pending', new Date().toISOString(),
-      );
-      return preview(id, change, 'pending', undefined, warnings);
     });
   } finally {
     db.close();

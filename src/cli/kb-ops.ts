@@ -141,11 +141,12 @@ async function executeGetTargets(
     includeArchivedHistory?: boolean;
     includeSources?: boolean;
     includeLineage?: boolean;
+    getRemote?: (id: string, fromSearchId?: string) => Promise<unknown>;
   },
 ) {
   const {
     kb, root, globalRoot, wikiRoot, filters, knowledgeReads, fromSearch,
-    includeArchivedHistory, includeSources, includeLineage,
+    includeArchivedHistory, includeSources, includeLineage, getRemote,
   } = context;
   let codeGraph: CodeGraph | undefined;
   const getCodeGraph = () => (codeGraph ??= new CodeGraph(root));
@@ -259,8 +260,8 @@ async function executeGetTargets(
 }
 
 async function handleKbCrud(env: KnowledgeCliEnv): Promise<void> {
-  const { action, args, values, root, globalRoot, writeScope, wiki, kind, format, verbose, filters, traceFile, knowledgeReads, print, persistTrace, withTrace, openKnowledge, prefix } = env;
-  const kb = openKnowledge(['add', 'update', 'delete'].includes(action!));
+  const { action, args, values, root, globalRoot, writeScope, wiki, kind, format, verbose, filters, traceFile, knowledgeReads, print, persistTrace, withTrace, openKnowledge, recordRemoteHint, prefix } = env;
+  const kb = await openKnowledge(['add', 'update', 'delete'].includes(action!));
   const evidence = values.evidence as string[] | undefined;
   const fromSearch = typeof values['from-search'] === 'string' ? values['from-search'] : undefined;
   const linkedCandidate = (action === 'add' || action === 'update')
@@ -315,12 +316,15 @@ async function handleKbCrud(env: KnowledgeCliEnv): Promise<void> {
   if (action === 'add') return print(withTrace(await kb.add(input(typeof values.content === 'string' ? values.content : args.join(' ')), mutationOptions)));
   if (action === 'get') {
     const targets = resolveGetTargets(args, typeof values.pick === 'string' ? values.pick : undefined, fromSearch, knowledgeReads);
+    const remoteTarget = targets.map(target => 'picked' in target ? target.picked.id : target.directId).find(id => id.startsWith('ov:'));
+    if (remoteTarget) recordRemoteHint?.(remoteTarget);
     const payload = await executeGetTargets(targets, {
       kb, root, globalRoot, wikiRoot: typeof values['wiki-root'] === 'string' ? wiki.root : undefined,
       filters, knowledgeReads, fromSearch,
       includeArchivedHistory: Boolean(values.history),
       includeSources: Boolean(values.sources),
       includeLineage: Boolean(values.lineage),
+      getRemote: env.readRemoteMemory,
     });
     if (format === 'compact') {
       withTrace(payload);
@@ -462,7 +466,7 @@ async function handleKbMemoryAndHooks(env: KnowledgeCliEnv): Promise<boolean> {
   }
   if (action === 'history') {
     const id = requireText(args[0], 'record ID');
-    const kb = openKnowledge(false);
+    const kb = await openKnowledge(false);
     const selected = kb.get(id, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
     const layers = kb.getLayers();
     const matchedStore = selected ? layers.find(l => l.scope === selected.scope)?.memory : undefined;
@@ -474,7 +478,7 @@ async function handleKbMemoryAndHooks(env: KnowledgeCliEnv): Promise<boolean> {
   }
   if (action === 'sources') {
     const id = requireText(args[0], 'record ID');
-    const kb = openKnowledge(false);
+    const kb = await openKnowledge(false);
     const selected = kb.get(id, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
     if (!selected) { print([]); return true; }
     const store = kb.getLayers().find(l => l.scope === selected.scope)?.memory;
@@ -485,7 +489,7 @@ async function handleKbMemoryAndHooks(env: KnowledgeCliEnv): Promise<boolean> {
     const hosts = values.host === undefined ? [] : parseMemoryHosts(values.host as string);
     if (hosts.length > 1) throw new InputError('Choose one host for the conversation');
     const target = requireText(args[0], 'session or record ID');
-    const kb = openKnowledge(false);
+    const kb = await openKnowledge(false);
     const selected = kb.get(target, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
     const selectedMemory = (selected ? kb.getLayers().find(l => l.scope === selected.scope)?.memory : undefined)
       ?? kb.getLayers().find(l => l.scope === writeScope)?.memory
@@ -937,7 +941,7 @@ export async function handleKbCommand(env: KnowledgeCliEnv): Promise<boolean> {
     }
     if (sub === 'get') {
       const target = requireText(args[1], 'observation ID or topic');
-      const kb = openKnowledge(false);
+      const kb = await openKnowledge(false);
       const obs = kb.getObservation(target, scope);
       if (!obs) throw new NotFoundError(`Observation not found: ${target}`);
       if (format === 'compact') {
@@ -949,7 +953,7 @@ export async function handleKbCommand(env: KnowledgeCliEnv): Promise<boolean> {
     }
     if (sub === 'propose') {
       const target = requireText(args[1], 'observation ID or topic');
-      const kb = openKnowledge(false);
+      const kb = await openKnowledge(false);
       const obs = kb.getObservation(target, scope);
       if (!obs) throw new NotFoundError(`Observation not found: ${target}`);
       const proposed = proposeObservationToWiki(wiki, obs, {
@@ -959,7 +963,7 @@ export async function handleKbCommand(env: KnowledgeCliEnv): Promise<boolean> {
       print(values.apply ? applyWikiChange(wiki, proposed.id) : proposed);
       return true;
     }
-    const kb = openKnowledge(false);
+    const kb = await openKnowledge(false);
     const observations = kb.listObservations(scope, {
       topic: typeof values.topic === 'string' ? values.topic : undefined,
       limit: env.limit,

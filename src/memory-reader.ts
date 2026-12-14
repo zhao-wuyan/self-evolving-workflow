@@ -3,7 +3,7 @@ import type { MemoryRecord, MemorySearchOptions } from './memory.js';
 import type { OpenVikingReadEvidence } from './openviking/types.js';
 
 export interface MemorySearchResult {
-  strategy: 'exact' | 'fts' | 'embedding' | 'hybrid' | 'openviking';
+  strategy: 'exact' | 'fts' | 'embedding' | 'graph' | 'temporal' | 'hybrid' | 'openviking';
   results: Array<MemoryRecord & { score: number }>;
   pagination?: { page: number; limit: number; previousPage: number | null; nextPage: number | null };
 }
