@@ -10,7 +10,7 @@ import { handleHistoryCommand } from './cli/history-ops.js';
 import { handleKbCommand } from './cli/kb-ops.js';
 import { handleCodeCommand, handleUnifiedSearchCommand } from './cli/search-code.js';
 import { handleSkillEvolveOrReviewCommand } from './cli/skill-evolve-ops.js';
-import { knowledgeHelp, knowledgeOptions } from './cli/options.js';
+import { kbHelp, knowledgeHelp, knowledgeOptions, searchHelp } from './cli/options.js';
 import { evolveDir, InputError } from './common.js';
 import { KnowledgeStore, type KnowledgeFilters, type KnowledgeLayer } from './kb.js';
 import { openKnowledgeSources, type KnowledgeSources } from './knowledge-sources.js';
@@ -34,7 +34,13 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
     throw new InputError('Unknown command: ' + command);
   }
   if (values.help || !command) {
-    process.stdout.write(knowledgeHelp(invocation));
+    if (command === 'kb') {
+      process.stdout.write(kbHelp(invocation, Boolean(values.all || values.verbose)));
+    } else if (command === 'search') {
+      process.stdout.write(searchHelp(invocation));
+    } else {
+      process.stdout.write(knowledgeHelp(invocation));
+    }
     return;
   }
   const format = (values.format ?? 'json') as OutputFormat;
@@ -59,6 +65,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
   const scope = (values.scope ?? (values.global ? 'global' : (values['no-global'] || explicitIsolation) ? 'project' : 'local')) as KnowledgeScope;
   if (scope !== 'project' && scope !== 'global' && scope !== 'local') throw new InputError('scope must be project, global or local');
   if (values.global && values.scope && values.scope !== 'global') throw new InputError('--global requires --scope global');
+  if (values['no-global'] && (values.global || values.scope === 'global')) throw new InputError('--no-global cannot be combined with --global or --scope global');
 
   const writeScope = scope === 'global' ? 'global' : 'project';
   const writeRoot = writeScope === 'global' ? globalRoot : root;
@@ -140,6 +147,8 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
     tier, recordKind, topic: values.topic, tag: tagList?.[0],
     withinFuzzyId: values.within, expandFuzzy: Boolean(values['expand-fuzzy']),
     includeMembers: Boolean(values.members),
+    occurredAfter: typeof values['occurred-after'] === 'string' ? values['occurred-after'] : undefined,
+    occurredBefore: typeof values['occurred-before'] === 'string' ? values['occurred-before'] : undefined,
     limit, page, hop, knowledgeReads, fromSearchId: values['from-search'],
     telemetrySession: values.session,
   };

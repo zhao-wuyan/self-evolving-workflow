@@ -7,9 +7,11 @@ import {
   requireText,
 } from '../common.js';
 import {
+  dismissCandidates as dismissCloseoutCandidates,
   publishReference,
   readCloseoutCandidate,
   recordCandidateRoute,
+  restoreCandidates as restoreCloseoutCandidates,
   type CandidateRouteState,
 } from '../closeout.js';
 import { lintKnowledge } from '../knowledge-lint.js';
@@ -21,7 +23,9 @@ import {
   type MemoryConfigScope,
 } from '../memory-config.js';
 import {
+  dismissMemoryHookJobs,
   readMemoryHookJobs,
+  restoreMemoryHookJobs,
   retryMemoryHookJobs,
   startMemoryHookWorker,
 } from '../memory-hook-jobs.js';
@@ -31,6 +35,7 @@ import {
   readReminders,
 } from '../memory-reminders.js';
 import { discoverHostTranscripts } from '../memory-history.js';
+import { matchesCloseoutStateFilter, type CloseoutJobStateFilter } from '../native-closeout.js';
 import { nativeCloseoutProject, readEvolveSessions, readNativeCloseoutJobs } from '../runtime/session-queries.js';
 import { closeoutDbPath, listWikiChanges } from '../wiki-change.js';
 import type { PanelContextManager } from './context.js';
@@ -70,15 +75,23 @@ function readRecentHarvests(wikiRoot: string): PanelTriageDto['harvests'] {
     }>;
     const defaultProjectId = nativeCloseoutProject(wikiRoot);
     const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
+    const routeCols = hasRoutes
+      ? new Set((db.prepare('PRAGMA table_info(candidate_routes)').all() as Array<{ name: string }>).map(c => c.name))
+      : new Set<string>();
     const routeStmt = hasRoutes
-      ? db.prepare('SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at FROM candidate_routes WHERE closeout_id = ?')
+      ? db.prepare(
+        routeCols.has('reason')
+          ? 'SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at FROM candidate_routes WHERE closeout_id = ?'
+          : 'SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at FROM candidate_routes WHERE closeout_id = ?',
+      )
       : undefined;
     return rows.map(row => {
       const candidates = JSON.parse(String(row.candidates)) as Array<Record<string, unknown> & { id?: string }>;
       if (routeStmt) {
         const routes = routeStmt.all(row.id) as Array<{
           candidate_id: string; route: CandidateRouteState['route']; status: CandidateRouteState['status'];
-          skill_id: string | null; design_task_id: string | null; design_receipt_id: string | null; updated_at: string;
+          skill_id: string | null; design_task_id: string | null; design_receipt_id: string | null;
+          reason?: string | null; updated_at: string;
         }>;
         const byId = new Map(routes.map(item => [item.candidate_id, item]));
         for (const candidate of candidates) {
@@ -90,6 +103,7 @@ function readRecentHarvests(wikiRoot: string): PanelTriageDto['harvests'] {
               ...(state.skill_id ? { skill_id: state.skill_id } : {}),
               ...(state.design_task_id ? { design_task_id: state.design_task_id } : {}),
               ...(state.design_receipt_id ? { design_receipt_id: state.design_receipt_id } : {}),
+              ...(state.reason ? { reason: state.reason } : {}),
               updated_at: state.updated_at,
             };
           }
@@ -195,16 +209,18 @@ export class PanelTriageService {
     }
   }
 
-  getTriage(workspace?: string): PanelTriageDto {
+  getTriage(workspace?: string, options?: { closeoutState?: CloseoutJobStateFilter }): PanelTriageDto {
     const ctx = this.manager.openKnowledge({ root: workspace, writable: false, scope: 'local' });
     try {
       const pendingChanges = listWikiChanges(ctx.projectWiki)
         .filter(change => change.state === 'pending')
         .map(mapWikiChange);
+      const closeoutJobs = readNativeCloseoutJobs(ctx.root)
+        .filter(job => matchesCloseoutStateFilter(job, options?.closeoutState));
       return {
         reminders: readReminders(ctx.root, false),
         unharvested: findUnharvestedSessions(ctx.root),
-        closeoutJobs: readNativeCloseoutJobs(ctx.root),
+        closeoutJobs,
         hookJobs: readMemoryHookJobs(ctx.root),
         pendingChanges,
         conflicts: listConflicts(ctx.root, { status: 'unresolved', limit: 200 }),
@@ -227,6 +243,21 @@ export class PanelTriageService {
       await startMemoryHookWorker(root);
     }
     return { retried };
+  }
+
+  async dismissHookJobs(id?: string, workspace?: string) {
+    const root = this.manager.resolveWorkspace(workspace);
+    const dismissed = await dismissMemoryHookJobs(root, id);
+    return { dismissed };
+  }
+
+  async restoreHookJobs(id?: string, workspace?: string, options?: { startWorker?: boolean }) {
+    const root = this.manager.resolveWorkspace(workspace);
+    const restored = await restoreMemoryHookJobs(root, id);
+    if (restored > 0 && options?.startWorker !== false) {
+      await startMemoryHookWorker(root);
+    }
+    return { restored };
   }
 
   publishCandidate(
@@ -258,6 +289,7 @@ export class PanelTriageService {
       skillId?: string;
       designTaskId?: string;
       designReceiptId?: string;
+      reason?: string;
       scope?: 'project' | 'global';
     },
     workspace?: string,
@@ -278,10 +310,94 @@ export class PanelTriageService {
         skillId: input.skillId,
         designTaskId: input.designTaskId,
         designReceiptId: input.designReceiptId,
+        reason: input.reason,
       });
     } finally {
       ctx.close();
     }
+  }
+
+  dismissCandidates(
+    input: {
+      closeoutId: string;
+      candidateId?: string;
+      candidateIds?: string[];
+      all?: boolean;
+      reason?: string;
+      scope?: 'project' | 'global';
+    },
+    workspace?: string,
+  ) {
+    const scope = input.scope ?? 'project';
+    const ctx = this.manager.openKnowledge({ root: workspace, writable: true, scope });
+    try {
+      const wiki = scope === 'global' && ctx.globalWiki ? ctx.globalWiki : ctx.projectWiki;
+      const singleTarget = input.candidateId !== undefined && !input.candidateIds?.length && !input.all;
+      const ids = [
+        ...(input.candidateId !== undefined ? [input.candidateId] : []),
+        ...(input.candidateIds ?? []),
+      ];
+      const result = dismissCloseoutCandidates(wiki, {
+        closeoutId: input.closeoutId,
+        candidateIds: ids,
+        all: input.all,
+        reason: input.reason,
+      });
+      if (singleTarget && result.dismissed === 1) {
+        const routeState: CandidateRouteState = {
+          route: result.route,
+          status: result.status,
+          ...(result.reason ? { reason: result.reason } : {}),
+          updated_at: result.updated_at,
+        };
+        return { ...result, route_state: routeState };
+      }
+      return result;
+    } finally {
+      ctx.close();
+    }
+  }
+
+  restoreCandidates(
+    input: {
+      closeoutId: string;
+      candidateId?: string;
+      candidateIds?: string[];
+      all?: boolean;
+      scope?: 'project' | 'global';
+    },
+    workspace?: string,
+  ) {
+    const scope = input.scope ?? 'project';
+    const ctx = this.manager.openKnowledge({ root: workspace, writable: true, scope });
+    try {
+      const wiki = scope === 'global' && ctx.globalWiki ? ctx.globalWiki : ctx.projectWiki;
+      const ids = [
+        ...(input.candidateId !== undefined ? [input.candidateId] : []),
+        ...(input.candidateIds ?? []),
+      ];
+      return restoreCloseoutCandidates(wiki, {
+        closeoutId: input.closeoutId,
+        candidateIds: ids,
+        all: input.all,
+      });
+    } finally {
+      ctx.close();
+    }
+  }
+
+  dismissCandidate(
+    input: { closeoutId: string; candidateId: string; reason?: string; scope?: 'project' | 'global' },
+    workspace?: string,
+  ) {
+    return this.dismissCandidates(input, workspace);
+  }
+
+  restoreCandidate(
+    input: { closeoutId: string; candidateId: string; scope?: 'project' | 'global' },
+    workspace?: string,
+  ) {
+    return this.restoreCandidates(input, workspace);
   }
 
   async doctor(workspace?: string): Promise<PanelDoctorDto> {
@@ -319,6 +435,7 @@ export class PanelTriageService {
         openReminders: reminders.length,
         pendingHookJobs: hookJobs.filter(job => job.state === 'pending' || job.state === 'running').length,
         failedHookJobs: hookJobs.filter(job => job.state === 'failed').length,
+        dismissedHookJobs: hookJobs.filter(job => job.state === 'dismissed').length,
         unharvestedSessions: findUnharvestedSessions(root).length,
         pendingCloseouts: closeouts.filter(job => job.state === 'pending' || job.state === 'failed').length,
       },

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { InputError, NotFoundError, openDb } from '../common.js';
 import { memoryHosts, type MemoryHost } from '../memory-config.js';
-import { detectEntrySignals } from '../memory-reminders.js';
+import { detectEntrySignals, stripInjectedHostContext } from '../memory-reminders.js';
 import type { ConversationMessage } from '../memory.js';
 
 export type HistoryEntryRole = 'user' | 'assistant' | 'tool' | 'error';
@@ -136,12 +136,12 @@ export async function* transcriptRows(path: string, from: number, size: number):
   // 活跃会话可能还在写入最后一行，下一次从已提交的位置重新读取。
 }
 
-export function messageText(parts: unknown, kind: string): string {
+export function messageText(parts: unknown, kind: string, stripHostContext = kind === 'input_text'): string {
   if (!Array.isArray(parts)) return '';
   return parts.flatMap(part => {
     if (part?.type !== kind || !readableText(part.text)) return [];
-    if (kind === 'input_text' && /^(?:# AGENTS\.md instructions for |<(?:environment_context|recommended_plugins)>)/.test(part.text.trimStart())) return [];
-    return [part.text];
+    const text = stripHostContext ? stripInjectedHostContext(part.text) : part.text;
+    return readableText(text) ? [text] : [];
   }).join('\n');
 }
 
@@ -212,9 +212,13 @@ export function claudeMessage({ row, start }: TranscriptRow, session: string, pa
   const chat = row?.sessionId === session ? claudeChat(row) : undefined;
   if (!chat || !readableText(row?.timestamp)) return;
   const parts = chat.message.content;
-  const content = typeof parts === 'string' ? parts : messageText(parts, 'text');
+  const isUser = chat.role === 'user';
+  const raw = typeof parts === 'string'
+    ? (isUser ? stripInjectedHostContext(parts) : parts)
+    : messageText(parts, 'text', isUser);
+  const content = raw;
   const hasToolData = Array.isArray(parts) && parts.some(part => ['tool_result', 'tool_use', 'server_tool_use'].includes(part?.type));
-  if (chat.role === 'user' && (hasToolData || !content.trim())) return;
+  if (isUser && (hasToolData || !content.trim())) return;
   const id = `claude:${session}:${readableText(row.uuid) ? row.uuid : start}`;
   return {
     item: { id, role: chat.role, timestamp: row.timestamp, content, location: { path, byteOffset: start } },
@@ -264,7 +268,7 @@ export function agyMessage({ row, start }: TranscriptRow, session: string, path:
   if (row.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
     // Antigravity 的完整日志会把宿主附加说明拼在用户正文之外。
     const wrapped = /^<USER_REQUEST>\r?\n([\s\S]*?)\r?\n<\/USER_REQUEST>(?=\s*(?:<[A-Z][A-Z0-9_]*>|$))/.exec(row.content);
-    const content = wrapped?.[1] ?? row.content;
+    const content = stripInjectedHostContext(wrapped?.[1] ?? row.content);
     if (readableText(content)) {
       return {
         step: row.step_index,
@@ -628,16 +632,18 @@ function parseClaudeRow(
   const message = objectRecord(row.message);
   if (message?.role !== row.type) return [];
   const parts = message.content;
+  const isUser = row.type === 'user';
   if (typeof parts === 'string') {
-    if (!parts.trim()) return [];
+    const content = isUser ? stripInjectedHostContext(parts) : parts;
+    if (!content.trim()) return [];
     return [makeHistoryEntry({
       id: baseId, host: 'claude', session, role: row.type, kind: 'message',
-      timestamp, content: parts, location: { path, byteOffset: start },
+      timestamp, content, location: { path, byteOffset: start },
     })];
   }
   if (!Array.isArray(parts)) return [];
   const items: HistoryEntry[] = [];
-  const textContent = messageText(parts, 'text');
+  const textContent = messageText(parts, 'text', isUser);
   if (textContent.trim()) {
     items.push(makeHistoryEntry({
       id: baseId, host: 'claude', session, role: row.type, kind: 'message',

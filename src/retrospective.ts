@@ -92,7 +92,7 @@ function readSkillReference(value: unknown): ReviewedSkillReference | undefined 
   const commit = requireText(source.commit, 'Skill commit');
   const tree = requireText(source.tree, 'Skill tree');
   const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-  if (!objectId.test(commit) || !objectId.test(tree)) throw new InputError('Invalid Skill Git object ID');
+  if ((!objectId.test(commit) && !/^snapshot:[a-f0-9]{64}$/.test(commit)) || !objectId.test(tree)) throw new InputError('Invalid Skill Git object ID');
   return {
     skill_id: requireText(source.skill_id, 'Skill ID'), commit, tree,
     package_path: requireText(source.package_path, 'Skill package path'), entry: requireText(source.entry, 'Skill entry'),

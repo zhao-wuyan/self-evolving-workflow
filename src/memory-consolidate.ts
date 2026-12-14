@@ -97,14 +97,54 @@ export interface AutoConsolidateResult {
 }
 
 const CODE_PATH_RE = /(?:^|[\s`"'(])((?:src|test|skills|docs|scripts|agents|rules|apps|packages)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)/g;
+const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+const CJK_BOUNDARY_RE = /([\u4e00-\u9fff\u3400-\u4dbf]+)/;
+const TOKEN_SPLIT_RE = /[\s,.;:!?=()[\]{}"'`/\\|，。、；：“”‘’！？（）【】《》—…·「」『』]+/;
+const zhWordSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+  : undefined;
+
 const EXTRA_STOP_WORDS = new Set([
   '用户', '系统', '项目', '问题', '方式', '使用', '需要', '进行', '通过', '当前', '已经', '可以', '应该', '因为', '所以',
   '如果', '时候', '处理', '相关', '以及', '或者', '但是', '然后', '并且', '支持', '避免', '确保', '实现', '方案', '功能',
+  '必须', '禁止', '严禁', '不能', '不要', '不得', '统一', '设置', '启用', '导致', '防止', '建议', '直接', '自动', '默认',
+  '所有', '全部', '每次', '同时', '超过', '低于', '以内', '以上', '之后', '之前', '期间', '场景', '情况', '机制', '流程',
+  '操作', '环境', '配置', '时间', '报错', '失败', '成功', '异常', '正常', '最终', '明显', '持续', '稳定', '强制', '立即',
   'memory', 'episodic', 'project', 'system', 'issue', 'error', 'check', 'using', 'should', 'would', 'could', 'when',
   'always', 'never', 'must', 'before', 'after', 'during', 'under', 'over', 'until', 'with', 'from', 'into', 'that',
-  'this', 'when', 'where', 'while', 'only', 'use', 'set', 'add', 'keep', 'stay', 'needs', 'prevent', 'prevents',
+  'this', 'where', 'while', 'only', 'use', 'set', 'add', 'keep', 'stay', 'needs', 'prevent', 'prevents',
+  'avoid', 'ensure', 'enable', 'disable', 'update', 'create', 'delete', 'default',
   'causing', 'fails', 'failed', 'immediately', 'freshly', 'requires', 'rejects', 'happens', 'completes',
 ]);
+
+function segmentMixedTokens(text: string): string[] {
+  const out: string[] = [];
+  for (const chunk of text.split(TOKEN_SPLIT_RE)) {
+    if (!chunk) continue;
+    if (!CJK_RE.test(chunk)) {
+      out.push(chunk);
+      continue;
+    }
+    // 先按中英边界拆开，保留 cache-ttl / SQLITE_BUSY 等 ASCII 复合词，再对纯中文段做词切分。
+    for (const piece of chunk.split(CJK_BOUNDARY_RE)) {
+      if (!piece) continue;
+      if (!CJK_RE.test(piece)) {
+        out.push(piece);
+        continue;
+      }
+      if (zhWordSegmenter) {
+        for (const seg of zhWordSegmenter.segment(piece)) {
+          if (!seg.isWordLike) continue;
+          const word = seg.segment.trim();
+          if (word) out.push(word);
+        }
+      } else {
+        for (const part of tokenizeWiki(piece)) out.push(part);
+      }
+    }
+  }
+  return out;
+}
 
 interface MemoryFeature {
   id: string;
@@ -142,16 +182,19 @@ function extractPathModules(text: string): { paths: Set<string>; modules: Set<st
 function isMeaningfulTerm(token: string): boolean {
   if (!token || STOP_WORDS.has(token) || EXTRA_STOP_WORDS.has(token)) return false;
   if (/^\d+$/.test(token)) return false;
-  if (/^[\u4e00-\u9fff\u3400-\u4dbf]+$/.test(token)) return [...token].length >= 2;
-  return token.length >= 2;
+  if (/^[\u4e00-\u9fff\u3400-\u4dbf]+$/.test(token)) {
+    const len = [...token].length;
+    return len >= 2 && len <= 12;
+  }
+  return token.length >= 2 && token.length <= 40;
 }
 
 function extractAnchorTerms(content: string, pathModules: ReadonlySet<string>): Set<string> {
   const anchors = new Set<string>();
-  // 1) 提取句首靠前的高信息量实词（主语位置通常承载主题）
-  const rawTokens = content.split(/[\s,.;:!?()[\]{}"'`/\\|]+/).filter(Boolean);
+  // 1) 提取句首靠前的高信息量实词（主语位置通常承载主题，支持中英混合分词）
+  const rawTokens = segmentMixedTokens(content);
   let meaningfulSeen = 0;
-  for (let i = 0; i < rawTokens.length && i < 12; i++) {
+  for (let i = 0; i < rawTokens.length && i < 16; i++) {
     const raw = rawTokens[i];
     const lower = raw.toLowerCase();
     if (!isMeaningfulTerm(lower)) continue;
@@ -162,11 +205,11 @@ function extractAnchorTerms(content: string, pathModules: ReadonlySet<string>): 
       anchors.add(lower);
     }
   }
-  // 扫描全文专有名词/技术缩略词
-  for (const raw of rawTokens.slice(12)) {
+  // 扫描全文专有名词/技术缩略词（覆盖 WAL / CamelCase / SQLite / OAuth / OpenAI / IPv6）
+  for (const raw of rawTokens.slice(16)) {
     const lower = raw.toLowerCase();
     if (!isMeaningfulTerm(lower)) continue;
-    if (/^[A-Z][A-Z0-9_-]{1,}$/.test(raw) || /^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$/.test(raw)) {
+    if (/^[A-Z][A-Z0-9_-]{1,}$/.test(raw) || /^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$/.test(raw) || /^[A-Z]{2,}[a-z][A-Za-z0-9]*$/.test(raw)) {
       anchors.add(lower);
     }
   }
@@ -178,7 +221,7 @@ function extractMemoryFeature(
   record: { id: string; content: string; topic?: string; tags?: readonly string[]; scene?: string; exactValues?: readonly string[] },
   vector?: number[],
 ): MemoryFeature {
-  const combined = [record.content, record.topic, ...(record.tags ?? []), record.scene].filter(Boolean).join(' ');
+  const combined = [record.content, record.topic, ...(record.tags ?? [])].filter(Boolean).join(' ');
   const { paths, modules } = extractPathModules(record.content);
   const exacts = new Set<string>((record.exactValues ?? exactMemoryValues(record.content)).map(v => v.trim()).filter(Boolean));
   const anchors = extractAnchorTerms(record.content, modules);
@@ -192,7 +235,12 @@ function extractMemoryFeature(
     pos++;
     termFreq.set(clean, (termFreq.get(clean) ?? 0) + weight);
   };
-  for (const token of tokenizeWiki(combined)) addTerm(token, 1);
+  for (const token of segmentMixedTokens(combined)) {
+    addTerm(token, 1);
+    if (!CJK_RE.test(token) && /[-_]/.test(token)) {
+      for (const sub of token.split(/[-_]+/)) addTerm(sub, 1);
+    }
+  }
   for (const anchor of anchors) addTerm(anchor, 2);
   for (const mod of modules) addTerm(mod, 2);
   for (const tag of record.tags ?? []) addTerm(tag, 2);
@@ -375,16 +423,35 @@ function normalizeTopicSlug(parts: readonly string[]): string {
   for (const raw of parts) {
     const trimmed = raw.trim().toLowerCase();
     if (!trimmed) continue;
-    const isCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(trimmed);
+    const isCjk = CJK_RE.test(trimmed);
     const token = isCjk
-      ? trimmed.replace(/[^\u4e00-\u9fff\u3400-\u4dbfa-z0-9_-]+/g, '')
-      : slugify(trimmed).replace(/^-+|-+$/g, '');
+      ? [...trimmed.replace(/[^\u4e00-\u9fff\u3400-\u4dbfa-z0-9_-]+/g, '')].slice(0, 10).join('')
+      : slugify(trimmed).replace(/^-+|-+$/g, '').slice(0, 20);
     if (!token || seen.has(token)) continue;
     seen.add(token);
     cleaned.push(token);
     if (cleaned.length >= 3) break;
   }
-  return cleaned.join('-') || 'general';
+  const slug = cleaned.join('-');
+  return (slug.length > 48 ? slug.slice(0, 48).replace(/-+$/, '') : slug) || 'general';
+}
+
+/** 统一加载已有活跃集群与非通用主题词典（cluster 优先），供 kb.add / consolidate / observations 共用。 */
+export function loadKnownTaxonomy(memory: MemoryStore): Array<{ name: string; keywords: string[] }> {
+  const known = new Map<string, { name: string; keywords: string[] }>();
+  for (const cluster of memory.listClusters('active')) {
+    const name = cluster.name.trim();
+    const key = name.toLowerCase();
+    if (!name || key === 'general' || key === 'misc') continue;
+    known.set(key, { name, keywords: [...cluster.keywords] });
+  }
+  for (const item of memory.listTopics()) {
+    const name = item.topic.trim();
+    const key = name.toLowerCase();
+    if (!name || key === 'general' || key === 'misc' || known.has(key)) continue;
+    known.set(key, { name, keywords: [...item.keywords] });
+  }
+  return [...known.values()];
 }
 
 /**
@@ -397,7 +464,6 @@ export function classifyMemoryDynamic(
   const feat = extractMemoryFeature({
     id: 'draft',
     content: input.content,
-    scene: input.scene,
     exactValues: input.exactValues,
   });
   const rankedTerms = [...feat.termFreq.entries()]
@@ -418,8 +484,12 @@ export function classifyMemoryDynamic(
     if (!kwSet.size) continue;
     const overlap = setOverlap(feat.terms, kwSet);
     if (overlap === 0) continue;
-    const score = overlap / Math.min(kwSet.size, Math.max(2, feat.terms.size));
-    if (score > bestScore && (overlap >= 2 || score >= 0.45)) {
+    // 分母至少取 2 防止单关键词主题在单字命中时虚高为 1.0；常规要求 >= 2 个共享词且达比例门槛（>= 0.25）。
+    const denom = Math.max(2, Math.min(kwSet.size, Math.max(2, feat.terms.size)));
+    const score = overlap / denom;
+    const matchedSingleAnchor = overlap === 1 && kwSet.size === 1 && feat.terms.size <= 4 &&
+      [...kwSet].some(kw => feat.anchors.has(kw));
+    if (score > bestScore && ((overlap >= 2 && score >= 0.25) || matchedSingleAnchor)) {
       bestScore = score;
       bestClusterName = cluster.name;
     }
@@ -658,7 +728,7 @@ export async function consolidateMemories(
   const activeFuzzies = listAllRecords(memory, { status: 'active', tier: 'fuzzy', recordKind: 'fuzzy' });
   const usageMap = memory.getUsageMap(allActiveAtomics.map(m => m.id));
   const vectors = memory.getVectorsByIds([...allActiveAtomics.map(m => m.id), ...activeFuzzies.map(f => f.id)]);
-  const existingClusters = memory.listClusters('active');
+  const existingClusters = loadKnownTaxonomy(memory);
 
   // 1. 在线补全缺失动态分类的活跃原子记忆
   let classifiedUpdated = 0;
@@ -755,12 +825,23 @@ export async function consolidateMemories(
     }
   }
 
-  // 4. 增量吸收进现有活跃模糊记忆（支持多归属）
+  // 4. 增量吸收进现有活跃模糊记忆（支持多归属；预计算每个模糊簇画像与成员 Set 避免内层重复构图）
   const candidateById = new Map(allActiveAtomics.map(m => [m.id, m]));
   const fuzzyExistingMemberIds = new Map<string, string[]>();
+  const fuzzyExistingMemberSets = new Map<string, Set<string>>();
+  const fuzzyClusterProfiles = new Map<string, { profile: MemoryFeature; allTerms: Set<string> }>();
   for (const fuzzy of activeFuzzies) {
     const members = memory.getFuzzyMembers(fuzzy.id, { state: 'folded', includeRecords: false });
-    fuzzyExistingMemberIds.set(fuzzy.id, members.map(m => m.memberId));
+    const ids = members.map(m => m.memberId);
+    fuzzyExistingMemberIds.set(fuzzy.id, ids);
+    fuzzyExistingMemberSets.set(fuzzy.id, new Set(ids));
+    const fuzzyFeat = fuzzyFeatureMap.get(fuzzy.id)!;
+    fuzzyClusterProfiles.set(
+      fuzzy.id,
+      ids.length
+        ? buildClusterProfile(ids, featureMap, docFreq, allActiveAtomics.length)
+        : { profile: fuzzyFeat, allTerms: fuzzyFeat.terms },
+    );
   }
 
   const candidateAssignedFuzzies = new Map<string, Set<string>>();
@@ -771,12 +852,10 @@ export async function consolidateMemories(
     const matches: Array<{ fuzzy: MemoryRecord; score: number }> = [];
     for (const fuzzy of activeFuzzies) {
       const existingMembers = fuzzyExistingMemberIds.get(fuzzy.id) ?? [];
-      if (existingMembers.includes(cand.id)) continue;
+      if (fuzzyExistingMemberSets.get(fuzzy.id)?.has(cand.id)) continue;
       if (hasConflictWithGroup(cand.id, existingMembers, conflictPairSet)) continue;
       const fuzzyFeat = fuzzyFeatureMap.get(fuzzy.id)!;
-      const built = existingMembers.length
-        ? buildClusterProfile(existingMembers, featureMap, docFreq, allActiveAtomics.length)
-        : { profile: fuzzyFeat, allTerms: fuzzyFeat.terms };
+      const built = fuzzyClusterProfiles.get(fuzzy.id)!;
       const sim = Math.max(
         featureSimilarity(candFeat, fuzzyFeat, docFreq, allActiveAtomics.length),
         featureSimilarity(candFeat, built.profile, docFreq, allActiveAtomics.length),
@@ -875,15 +954,17 @@ export async function consolidateMemories(
     exactValues: string[];
     synthesisMode: MemorySynthesisMode;
     acceptedMembers: MemoryRecord[];
+    detectedConflictIds?: string[];
     fallbackReason?: string;
   }> => {
     const derived = deriveClusterTaxonomy(members, featureMap, docFreq, allActiveAtomics.length, preferredTopic);
-    const extractive = buildExtractiveFuzzyContent(derived.topic, derived.tags, members, featureMap);
+    const buildExtractive = () => buildExtractiveFuzzyContent(derived.topic, derived.tags, members, featureMap);
 
     if (!canUseLlm || !options.llm) {
       if (mode === 'llm') {
         throw new Error('LLM mode requested for fuzzy consolidation, but no LLM client is configured');
       }
+      const extractive = buildExtractive();
       return {
         topic: derived.topic,
         tags: derived.tags,
@@ -897,24 +978,13 @@ export async function consolidateMemories(
     try {
       const llmResult = await synthesizeWithLlm(options.llm, members, derived.topic, derived.tags);
       let accepted = members;
-      if (llmResult.conflict_ids.length) {
-        const conflictSet = new Set(llmResult.conflict_ids);
+      const detectedConflictIds = llmResult.conflict_ids.length ? [...llmResult.conflict_ids] : undefined;
+      if (detectedConflictIds?.length) {
+        const conflictSet = new Set(detectedConflictIds);
         accepted = members.filter(m => !conflictSet.has(m.id));
-        llmConflictsDetected.push({ fuzzy_topic: llmResult.topic, member_ids: llmResult.conflict_ids });
-        if (!dryRun && options.telemetryRoot && llmResult.conflict_ids.length >= 2) {
-          upsertConflict(options.telemetryRoot, {
-            leftId: llmResult.conflict_ids[0],
-            rightId: llmResult.conflict_ids[1],
-            leftKind: 'memory',
-            rightKind: 'memory',
-            scope,
-            relation: 'conflict',
-            reason: `Detected semantic contradiction during fuzzy consolidation (${llmResult.topic})`,
-            score: 0.85,
-            detectedBy: 'kb_consolidate',
-            evidence: llmResult.conflict_ids,
-            now: nowIso,
-          });
+        if (dryRun) {
+          // dryRun 不落盘也不重试，立即保留所有检出的冲突，确保调用方可见导致跳过的冲突原因。
+          llmConflictsDetected.push({ fuzzy_topic: llmResult.topic, member_ids: [...detectedConflictIds] });
         }
       }
       const dates = accepted
@@ -936,9 +1006,11 @@ export async function consolidateMemories(
         exactValues: acceptedExacts,
         synthesisMode: 'llm',
         acceptedMembers: accepted,
+        ...(detectedConflictIds ? { detectedConflictIds } : {}),
       };
     } catch (error) {
       if (mode === 'llm') throw error;
+      const extractive = buildExtractive();
       return {
         topic: derived.topic,
         tags: derived.tags,
@@ -951,22 +1023,43 @@ export async function consolidateMemories(
     }
   };
 
+  const recordCommittedConflicts = (topic: string, conflictIds?: readonly string[]) => {
+    if (dryRun || !conflictIds?.length) return;
+    llmConflictsDetected.push({ fuzzy_topic: topic, member_ids: [...conflictIds] });
+    if (options.telemetryRoot && conflictIds.length >= 2) {
+      upsertConflict(options.telemetryRoot, {
+        leftId: conflictIds[0],
+        rightId: conflictIds[1],
+        leftKind: 'memory',
+        rightKind: 'memory',
+        scope,
+        relation: 'conflict',
+        reason: `Detected semantic contradiction during fuzzy consolidation (${topic})`,
+        score: 0.85,
+        detectedBy: 'kb_consolidate',
+        evidence: [...conflictIds],
+        now: nowIso,
+      });
+    }
+  };
+
   const toMemberSnapshot = (member: MemoryRecord): ExpectedMemberSnapshot => ({
     id: member.id,
     version: member.version,
     content: member.content,
     tier: member.tier,
+    topic: member.topic ?? '',
     ...(member.cooldownUntil ? { cooldownUntil: member.cooldownUntil } : {}),
   });
 
   const isFreshFoldMemberUsable = (member: MemoryRecord): boolean => {
     if (member.status !== 'active' || member.recordKind !== 'atomic') return false;
-    if (foldedMemberParentCounts.has(member.id)) return true;
-    if (member.tier === 'deep') return false;
     if (!options.forceFold && member.cooldownUntil) {
       const untilMs = Date.parse(member.cooldownUntil);
       if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
     }
+    if (foldedMemberParentCounts.has(member.id)) return true;
+    if (member.tier === 'deep') return false;
     return true;
   };
 
@@ -975,28 +1068,30 @@ export async function consolidateMemories(
   for (const [fuzzyId, addedIds] of absorbAdditions) {
     const fuzzy = activeFuzzies.find(f => f.id === fuzzyId);
     if (!fuzzy) continue;
-    touchedExistingFuzzyIds.add(fuzzyId);
-    const existingIds = fuzzyExistingMemberIds.get(fuzzyId) ?? [];
-    const existingIdSet = new Set(existingIds);
-    const combinedIds = [...new Set([...existingIds, ...addedIds])];
-    const excludedIds = new Set<string>();
+    const plannedExistingIds = fuzzyExistingMemberIds.get(fuzzyId) ?? [];
+    const excludedAddedIds = new Set<string>();
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const latestFuzzy = dryRun ? fuzzy : memory.get(fuzzyId, { trackUsage: false });
+      const snapshot = dryRun ? undefined : memory.getFuzzyCommitSnapshot(fuzzyId);
+      const latestFuzzy = dryRun ? fuzzy : snapshot?.record;
       if (!latestFuzzy || latestFuzzy.status !== 'active' || latestFuzzy.recordKind !== 'fuzzy') break;
 
-      const memberRecords = combinedIds
-        .filter(id => !excludedIds.has(id))
-        .map(id => (dryRun ? (candidateById.get(id) ?? memory.get(id, { trackUsage: false })) : memory.get(id, { trackUsage: false })))
-        .filter((item): item is MemoryRecord => {
-          if (!item || item.status !== 'active' || item.recordKind !== 'atomic') return false;
-          if (!dryRun && !existingIdSet.has(item.id) && !isFreshFoldMemberUsable(item)) return false;
-          return true;
-        });
+      const currentFoldedIds = dryRun ? plannedExistingIds : snapshot!.foldedMemberIds;
+      const currentFoldedSet = new Set(currentFoldedIds);
+
+      const existingMemberRecords = currentFoldedIds
+        .map(id => (dryRun ? (candidateById.get(id) ?? memory.getExact(id)) : memory.getExact(id)))
+        .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active' && item.recordKind === 'atomic'));
+
+      const freshAddedRecords = [...new Set(addedIds)]
+        .filter(id => !currentFoldedSet.has(id) && !excludedAddedIds.has(id))
+        .map(id => (dryRun ? (candidateById.get(id) ?? memory.getExact(id)) : memory.getExact(id)))
+        .filter((item): item is MemoryRecord => Boolean(item && (dryRun || isFreshFoldMemberUsable(item))));
+      if (!freshAddedRecords.length) break;
+
+      const memberRecords = [...existingMemberRecords, ...freshAddedRecords];
       if (memberRecords.length < minClusterSize) break;
-      const availableRecordIds = new Set(memberRecords.map(m => m.id));
-      const remainingAddedIds = addedIds.filter(id => availableRecordIds.has(id));
-      if (!remainingAddedIds.length) break;
+      const remainingAddedIds = freshAddedRecords.map(m => m.id);
 
       const synth = await synthesizeCluster(memberRecords, latestFuzzy.topic);
       if (synth.acceptedMembers.length < minClusterSize) break;
@@ -1022,7 +1117,10 @@ export async function consolidateMemories(
             exactValues: synth.exactValues,
             sourceMessageIds: [...new Set([...latestFuzzy.sourceMessageIds, ...synth.acceptedMembers.flatMap(m => m.sourceMessageIds)])].slice(0, 100),
           },
-          expectedFuzzy: { id: latestFuzzy.id, version: latestFuzzy.version },
+          expectedFuzzy: {
+            ...snapshot!.expectedFuzzy,
+            foldedMemberIds: existingMemberRecords.map(m => m.id),
+          },
           expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
           linkMemberIds: acceptedAdded,
           foldMembers: true,
@@ -1034,8 +1132,16 @@ export async function consolidateMemories(
           now: nowIso,
         });
         if (!commit.committed) {
-          if (commit.reason === 'members_changed' && attempt === 0 && commit.changedMemberIds?.length) {
-            for (const changedId of commit.changedMemberIds) excludedIds.add(changedId);
+          if (attempt === 0 && commit.reason === 'fuzzy_membership_changed') {
+            continue;
+          }
+          if (attempt === 0 && commit.reason === 'members_changed' && commit.changedMemberIds?.length) {
+            for (const changedId of commit.changedMemberIds) {
+              // 仅排除并发变更的新增候选；已有 folded 成员将在下一轮重读其最新状态/内容后参与重新综合，不从摘要中静默剔除。
+              if (!currentFoldedSet.has(changedId)) {
+                excludedAddedIds.add(changedId);
+              }
+            }
             continue;
           }
           break;
@@ -1056,6 +1162,8 @@ export async function consolidateMemories(
         }
       }
 
+      recordCommittedConflicts(synth.topic, synth.detectedConflictIds);
+      touchedExistingFuzzyIds.add(fuzzyId);
       usedModes.add(synth.synthesisMode);
       for (const id of acceptedAdded) {
         foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
@@ -1084,7 +1192,7 @@ export async function consolidateMemories(
     for (let attempt = 0; attempt < 2; attempt++) {
       const memberRecords = uniqueMemberIds
         .filter(id => !excludedIds.has(id))
-        .map(id => (dryRun ? candidateById.get(id) : memory.get(id, { trackUsage: false })))
+        .map(id => (dryRun ? candidateById.get(id) : memory.getExact(id)))
         .filter((item): item is MemoryRecord => Boolean(item && (dryRun || isFreshFoldMemberUsable(item))));
       if (memberRecords.length < minClusterSize) break;
       const synth = await synthesizeCluster(memberRecords);
@@ -1110,6 +1218,7 @@ export async function consolidateMemories(
             exactValues: synth.exactValues,
             sourceMessageIds: [...new Set(synth.acceptedMembers.flatMap(m => m.sourceMessageIds))].slice(0, 100),
           },
+          expectNewFuzzy: true,
           expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
           linkMemberIds: acceptedIds,
           foldMembers: true,
@@ -1143,6 +1252,7 @@ export async function consolidateMemories(
         }
       }
 
+      recordCommittedConflicts(synth.topic, synth.detectedConflictIds);
       usedModes.add(synth.synthesisMode);
       for (const id of acceptedIds) {
         foldedMemberParentCounts.set(id, (foldedMemberParentCounts.get(id) ?? 0) + 1);
@@ -1169,13 +1279,18 @@ export async function consolidateMemories(
     for (const fuzzy of activeFuzzies) {
       if (touchedExistingFuzzyIds.has(fuzzy.id)) continue;
       if (fuzzy.synthesisMode === 'llm') continue;
-      const latestFuzzy = dryRun ? fuzzy : memory.get(fuzzy.id, { trackUsage: false });
+      const snapshot = dryRun ? undefined : memory.getFuzzyCommitSnapshot(fuzzy.id);
+      const latestFuzzy = dryRun ? fuzzy : snapshot?.record;
       if (!latestFuzzy || latestFuzzy.status !== 'active' || latestFuzzy.recordKind !== 'fuzzy' || latestFuzzy.synthesisMode === 'llm') {
         continue;
       }
-      const members = memory.getFuzzyMembers(latestFuzzy.id, { state: 'folded', includeRecords: true })
-        .map(item => item.member)
-        .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active' && item.recordKind === 'atomic'));
+      const members = dryRun
+        ? memory.getFuzzyMembers(latestFuzzy.id, { state: 'folded', includeRecords: true })
+            .map(item => item.member)
+            .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active' && item.recordKind === 'atomic'))
+        : snapshot!.foldedMemberIds
+            .map(id => memory.getExact(id))
+            .filter((item): item is MemoryRecord => Boolean(item && item.status === 'active' && item.recordKind === 'atomic'));
       if (members.length < minClusterSize) continue;
       const synth = await synthesizeCluster(members, latestFuzzy.topic);
       if (synth.synthesisMode !== 'llm' || synth.acceptedMembers.length < minClusterSize) continue;
@@ -1197,7 +1312,10 @@ export async function consolidateMemories(
             exactValues: synth.exactValues,
             sourceMessageIds: latestFuzzy.sourceMessageIds,
           },
-          expectedFuzzy: { id: latestFuzzy.id, version: latestFuzzy.version },
+          expectedFuzzy: {
+            ...snapshot!.expectedFuzzy,
+            foldedMemberIds: members.map(m => m.id),
+          },
           expectedMembers: synth.acceptedMembers.map(toMemberSnapshot),
           cluster: {
             id: slugify(synth.topic) || latestFuzzy.id,
@@ -1208,6 +1326,7 @@ export async function consolidateMemories(
         });
         if (!commit.committed) continue;
       }
+      recordCommittedConflicts(synth.topic, synth.detectedConflictIds);
       usedModes.add('llm');
       actions.push({
         action: 'upgrade_llm',

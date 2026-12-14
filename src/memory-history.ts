@@ -6,6 +6,7 @@ import { buildSessionStartNotice, recordConversationSignals } from './memory-rem
 import { maybeAutoConsolidate } from './memory-consolidate.js';
 import type { ConversationMessage, MemoryStore } from './memory.js';
 import type { LlmClient } from './upstream/llm.js';
+import { readWikiPurpose } from './wiki.js';
 import {
   claudeSession, claudeTurns, clipText, codexSession, codexTurns, discoverHostTranscripts,
   iterHostConversationMessages, locateHostConversation, objectRecord, parseSinceMs, projectContains,
@@ -59,11 +60,13 @@ async function importTranscript(
     turns = nonAgyTurnReaders[host](target, session, offset, info.size);
   }
 
+  const mission = readWikiPurpose(root);
   for await (const turn of turns) {
     recordConversationSignals(root, { host, session, messages: turn.messages, errorCount });
     if (!skipModel && memory.extractionOffset(host, session) === offset) {
       const records = await memory.extractIncremental(turn.messages, {
         source: host, from: offset, to: turn.end, llm: model(), session, mode: 'code',
+        ...(mission ? { mission } : {}),
       });
       if (records) {
         remembered += records.length;

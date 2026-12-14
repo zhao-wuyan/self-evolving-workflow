@@ -16,6 +16,7 @@ export {
   AGENT_MEMORY_PROMPT_VERSION,
   buildCloseoutHarvestPrompt,
   buildFuzzyConsolidatePrompt,
+  buildLivingObservationPrompt,
   buildSessionSignalPrompt,
   buildWikiMergePrompt,
   buildWikiRelationPrompt,
@@ -23,7 +24,7 @@ export {
   type AgentMemoryPrompt,
   type AgentMemoryPromptKind,
 } from './agent-memory-prompts.js';
-export { initWiki, Wiki, type WikiHit, type WikiReadOptions, type WikiSearchOptions } from './wiki.js';
+export { initWiki, readWikiPurpose, Wiki, type WikiHit, type WikiReadOptions, type WikiSearchOptions } from './wiki.js';
 export type { WikiContext, WikiEntryMetadata } from './wiki-entry.js';
 export { reviewSession, reviewSkillExecution, type ReviewedRun, type SkillSignal } from './retrospective.js';
 export {
@@ -73,6 +74,26 @@ export {
 } from './memory-consolidate.js';
 export type { MemoryReader, MemorySearchResult } from './memory-reader.js';
 export { openKnowledgeSources, type KnowledgeSources, type KnowledgeBackend } from './knowledge-sources.js';
+export {
+  extractMemoryEntities,
+  extractQueryEntities,
+  extractTemporalCue,
+  normalizeSeedEntities,
+  type ExtractedMemoryEntity,
+  type MemoryEntityType,
+  type MemoryGraphHit,
+  type MemoryLinkType,
+  type TemporalCue,
+} from './memory-graph.js';
+export {
+  proposeObservationToWiki,
+  refreshLivingObservations,
+  renderObservationsCompact,
+  type LivingObservationRecord,
+  type ObservationConfidence,
+  type RefreshObservationsOptions,
+  type RefreshObservationsReport,
+} from './living-observations.js';
 export {
   context,
   prioritizeMemoryHits,

@@ -7,10 +7,34 @@ import type { LlmClient } from './upstream/llm.js';
 
 const MAX_AUTO_CLOSEOUT_ATTEMPTS = 5;
 
-export function nativeCloseoutStatus(root: string) {
-  return readNativeCloseoutJobs(root).map(({ receipt, ...job }) => ({
-    ...job, evidence_count: receipt.messages.length,
-  }));
+export type CloseoutJobStateFilter = NativeCloseoutJob['state'] | 'open' | 'all';
+
+const VALID_CLOSEOUT_STATE_FILTERS = new Set<string>(['pending', 'running', 'failed', 'done', 'open', 'all']);
+
+export function normalizeCloseoutStateFilter(raw: string | undefined): CloseoutJobStateFilter | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (!VALID_CLOSEOUT_STATE_FILTERS.has(v)) {
+    throw new InputError(`Invalid closeout state filter: ${raw} (expected open, pending, running, failed, done or all)`);
+  }
+  return v as CloseoutJobStateFilter;
+}
+
+export function matchesCloseoutStateFilter(
+  job: Pick<NativeCloseoutJob, 'state'>,
+  stateFilter?: CloseoutJobStateFilter,
+): boolean {
+  if (!stateFilter || stateFilter === 'all') return true;
+  if (stateFilter === 'open') return job.state !== 'done';
+  return job.state === stateFilter;
+}
+
+export function nativeCloseoutStatus(root: string, stateFilter?: CloseoutJobStateFilter) {
+  return readNativeCloseoutJobs(root)
+    .filter(job => matchesCloseoutStateFilter(job, stateFilter))
+    .map(({ receipt, ...job }) => ({
+      ...job, evidence_count: receipt.messages.length,
+    }));
 }
 
 export function hasPendingNativeCloseouts(root: string) {

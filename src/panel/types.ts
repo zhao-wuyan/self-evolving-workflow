@@ -31,7 +31,7 @@ import type { AgentSessionRecord, ProviderSummary } from '../orchestrator/types.
 import type { CollectedSignalRecord, HistoryCursorRecord } from '../history-signals.js';
 import type { HistoryEntry, HistorySessionSummary } from '../history/transcript-adapters.js';
 
-export type PanelTabId = 'triage' | 'kb' | 'telemetry' | 'sessions' | 'codegraph' | 'plugins';
+export type PanelTabId = 'triage' | 'kb' | 'telemetry' | 'sessions' | 'codegraph' | 'doctor' | 'plugins';
 
 export interface PanelWorkspaceEntry {
   id: string;
@@ -172,6 +172,7 @@ export interface PanelWikiChangeDto {
   };
   createdAt?: string;
   appliedAt?: string;
+  warnings?: string[];
 }
 
 export interface PanelTriageDto {
@@ -264,6 +265,7 @@ export interface PanelDoctorDto {
     openReminders: number;
     pendingHookJobs: number;
     failedHookJobs: number;
+    dismissedHookJobs: number;
     unharvestedSessions: number;
     pendingCloseouts: number;
   };

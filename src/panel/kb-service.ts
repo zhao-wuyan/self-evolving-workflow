@@ -3,11 +3,12 @@ import type { KnowledgeInput, KnowledgeKind, KnowledgeRecord, KnowledgeScope, Kn
 import { lintKnowledge, type KnowledgeLintReport } from '../knowledge-lint.js';
 import {
   computeKnowledgeAnalytics,
-  getKnowledgeLineage,
-  listConflicts,
+  getMergedKnowledgeLineage,
   listLineageEdges,
+  listMergedConflicts,
   resolveConflictById,
-  syncLintConflicts,
+  syncLintConflictsByScope,
+  telemetryRootsForScope,
   type ConflictRecord,
   type KnowledgeAnalyticsReport,
   type LineageRecord,
@@ -26,6 +27,7 @@ import { createModelClient } from '../upstream/llm.js';
 import { readWikiPages, type Wiki } from '../wiki.js';
 import {
   applyWikiChange,
+  detectAndRecordWikiProposalConflicts,
   listWikiChanges,
   proposeWikiChange,
 } from '../wiki-change.js';
@@ -183,7 +185,9 @@ export function mapKnowledgeRecord(record: KnowledgeRecord): PanelKnowledgeItemD
   };
 }
 
-export function mapWikiChange(raw: ReturnType<typeof listWikiChanges>[number]): PanelWikiChangeDto {
+export function mapWikiChange(
+  raw: ReturnType<typeof listWikiChanges>[number] & { warnings?: string[] },
+): PanelWikiChangeDto {
   return {
     id: raw.id,
     entry: raw.entry,
@@ -197,6 +201,7 @@ export function mapWikiChange(raw: ReturnType<typeof listWikiChanges>[number]): 
     ...(raw.review ? { review: raw.review } : {}),
     ...(raw.candidate ? { candidate: raw.candidate } : {}),
     ...(raw.applied_at ? { appliedAt: raw.applied_at } : {}),
+    ...(raw.warnings?.length ? { warnings: raw.warnings } : {}),
   };
 }
 
@@ -239,7 +244,12 @@ export class PanelKbService {
     const { CodeGraph } = await import('../code.js');
     const ctx = this.manager.openKnowledge({ root: workspace, writable: Boolean(input.trackUsage), scope: input.scope ?? 'local' });
     try {
-      const wantCode = input.from !== 'kb' && (input.scope ?? 'local') !== 'global';
+      const hasMemoryScopedFilter = Boolean(
+        input.tier !== undefined || input.recordKind !== undefined ||
+        input.topic !== undefined || input.tag !== undefined || input.withinFuzzyId !== undefined,
+      );
+      const wantCode = (input.from !== undefined ? input.from !== 'kb' : !hasMemoryScopedFilter)
+        && (input.scope ?? 'local') !== 'global';
       const code = wantCode && CodeGraph.hasReadyIndex(ctx.root) ? new CodeGraph(ctx.root) : undefined;
       return await unifiedSearch(
         { kb: ctx.kb, code },
@@ -287,15 +297,15 @@ export class PanelKbService {
       if (!record) {
         throw new NotFoundError(`Knowledge record not found: ${id}`);
       }
-      const isGlobal = record.scope === 'global' && Boolean(ctx.globalMemory);
-      const memoryStore = isGlobal ? ctx.globalMemory! : ctx.projectMemory;
-      const targetRoot = isGlobal ? ctx.globalRoot : ctx.root;
+      const isGlobalScope = record.scope === 'global';
+      const memoryStore = isGlobalScope ? ctx.globalMemory : ctx.projectMemory;
+      const lineageRoots = telemetryRootsForScope(ctx.root, ctx.globalRoot, options.scope ?? 'local');
 
-      const sources = record.storageKind === 'memory' ? memoryStore.sources(record.rawId) : [];
-      const history = record.storageKind === 'memory' ? memoryStore.history(record.rawId) : [];
+      const sources = record.storageKind === 'memory' && memoryStore ? memoryStore.sources(record.rawId) : [];
+      const history = record.storageKind === 'memory' && memoryStore ? memoryStore.history(record.rawId) : [];
       const backlinks: string[] = [];
       if (record.storageKind === 'wiki') {
-        const wikiRoot = isGlobal ? ctx.globalRoot : ctx.root;
+        const wikiRoot = isGlobalScope ? ctx.globalRoot : ctx.root;
         try {
           for (const page of readWikiPages(wikiRoot)) {
             if (page.id === record.rawId) continue;
@@ -307,7 +317,7 @@ export class PanelKbService {
           // 忽略无 wiki 目录场景的反向链接读取
         }
       }
-      const lineage = getKnowledgeLineage(targetRoot, record.rawId);
+      const lineage = getMergedKnowledgeLineage(lineageRoots, record.rawId);
       return {
         record: mapKnowledgeRecord(record),
         sources,
@@ -419,6 +429,9 @@ export class PanelKbService {
       const llm = mode === 'extractive'
         ? undefined
         : (mode === 'llm' || hasModel ? createModelClient(ctx.root) : undefined);
+      if (!dryRun) {
+        memory.backfillGraph();
+      }
       return await consolidateMemories(memory, {
         mode,
         dryRun,
@@ -483,6 +496,7 @@ export class PanelKbService {
             }
           : undefined,
       );
+      detectAndRecordWikiProposalConflicts(wiki, result, { detectedBy: 'wiki_change', scope });
       return mapWikiChange(result);
     } finally {
       ctx.close();
@@ -514,9 +528,18 @@ export class PanelKbService {
 
   telemetry(options: { scope?: KnowledgeScope; since?: string; syncLint?: boolean } = {}, workspace?: string): PanelTelemetryDto {
     const scope = options.scope ?? 'local';
-    const ctx = this.manager.openKnowledge({ root: workspace, writable: Boolean(options.syncLint), scope });
+    const ctx = this.manager.openKnowledge({ root: workspace, writable: false, scope });
     try {
       const layers = ctx.kb.getLayers();
+      const lint: KnowledgeLintReport = lintKnowledge({
+        root: ctx.root,
+        scope,
+        layers,
+      });
+      const telemetryRoots = telemetryRootsForScope(ctx.root, ctx.globalRoot, scope);
+      if (options.syncLint) {
+        syncLintConflictsByScope(ctx.root, ctx.globalRoot, scope, lint);
+      }
       const analytics: KnowledgeAnalyticsReport = computeKnowledgeAnalytics({
         root: ctx.root,
         globalRoot: ctx.globalRoot,
@@ -524,16 +547,17 @@ export class PanelKbService {
         layers,
         since: options.since,
       });
-      const lint: KnowledgeLintReport = lintKnowledge({
-        root: ctx.root,
-        scope,
-        layers,
-      });
-      if (options.syncLint) {
-        syncLintConflicts(ctx.root, lint);
+      const conflicts = listMergedConflicts(telemetryRoots, { status: 'all', limit: 200 });
+      const lineage: LineageRecord[] = [];
+      const seenLineage = new Set<string>();
+      for (const tRoot of telemetryRoots) {
+        for (const edge of listLineageEdges(tRoot)) {
+          if (!seenLineage.has(edge.id)) {
+            seenLineage.add(edge.id);
+            lineage.push(edge);
+          }
+        }
       }
-      const conflicts = listConflicts(ctx.root, { status: 'all', limit: 200 });
-      const lineage = listLineageEdges(ctx.root);
       return { analytics, lint, conflicts, lineage };
     } finally {
       ctx.close();
@@ -542,15 +566,16 @@ export class PanelKbService {
 
   resolveConflict(input: PanelConflictResolutionInput, workspace?: string): ConflictRecord {
     const root = this.manager.resolveWorkspace(workspace);
-    const updated = resolveConflictById(root, input.conflictId, {
-      status: input.status,
-      rationale: input.rationale,
-      changeId: input.changeId,
-    });
-    if (!updated) {
-      throw new NotFoundError(`Conflict not found: ${input.conflictId}`);
+    const roots = telemetryRootsForScope(root, this.manager.globalRoot, 'local');
+    for (const tRoot of roots) {
+      const updated = resolveConflictById(tRoot, input.conflictId, {
+        status: input.status,
+        rationale: input.rationale,
+        changeId: input.changeId,
+      });
+      if (updated) return updated;
     }
-    return updated;
+    throw new NotFoundError(`Conflict not found: ${input.conflictId}`);
   }
 
   async listExporters(workspace?: string) {

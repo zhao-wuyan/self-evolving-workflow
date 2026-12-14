@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:;" />
+  <link rel="icon" href="data:," />
+  <title>Evolve Studio</title>
+  <style>
+/* @STYLES */
+  </style>
+</head>
+<body>
+  <div id="evolve-workbench" class="app">
+    <header class="topbar">
+      <div id="ws-meta" class="ws-meta">
+        <span id="status-dot" class="dot"></span>
+        <span id="ws-name" class="ws-name">Evolve Studio</span>
+        <span id="ws-worktree" class="ws-sub" hidden></span>
+        <span id="ws-branch" class="pill ws-branch" hidden></span>
+        <span id="ws-remote" class="pill ws-branch" hidden></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-ws-switch" class="btn sm ghost" type="button" data-tip="切换或打开其他本地项目工作区">目录</button>
+        <button id="btn-sync-chat" class="btn sm ai" type="button" hidden data-tip="将当前工作区摘要附加至宿主对话上下文"><span class="ai-spark" aria-hidden="true">✦</span> 同步</button>
+        <button id="btn-activity" class="btn sm activity-btn" type="button" data-tip="查看后台任务执行进度、命令上下文与实时输出日志">任务</button>
+        <button id="btn-cmdk" class="btn sm" type="button" data-tip="跨源统一检索知识库、代码图谱与快捷 Skill（Cmd/Ctrl+K）"><span class="kb-shortcut-label">⌘K</span><span class="touch-search-label">搜索</span></button>
+        <button id="btn-theme" class="btn sm ghost" type="button" data-tip="切换浅色 / 暗色主题">◐</button>
+        <button id="btn-refresh" class="btn sm" type="button" data-tip="跳过缓存强制刷新当前工作区的全部面板数据">刷新</button>
+      </div>
+      <div id="ws-progress" class="ws-progress" aria-hidden="true" hidden></div>
+    </header>
+
+    <form id="ws-picker-bar" class="ws-picker-bar" hidden>
+      <select id="ws-picker-select" class="select ws-picker-select" aria-label="已登记工作区"></select>
+      <input id="ws-picker-input" class="input ws-picker-input" type="text" placeholder="输入项目路径，例如 D:\my-project" aria-label="输入目标工作区路径" />
+      <button id="ws-picker-apply" class="btn sm primary" type="submit">切换</button>
+      <button id="ws-picker-cancel" class="btn sm ghost" type="button">取消</button>
+      <div id="ws-picker-err" class="ws-picker-err" hidden></div>
+    </form>
+
+    <nav class="tabs" id="tabs"></nav>
+    <main class="body" id="body">
+      <div class="empty">正在连接本机 Evolve 服务…</div>
+    </main>
+    <div id="cmd-backdrop" class="modal-backdrop" hidden>
+      <div class="cmd-modal" role="dialog" aria-modal="true" aria-label="跨源统一搜索">
+        <div class="cmd-head">
+          <input id="cmd-input" class="input" type="search" placeholder="搜索 Wiki、代码图谱或快捷 Skill 动作… (↑↓选择 · Enter执行 · Esc关闭)" />
+          <button id="cmd-close" class="btn sm" type="button">Esc</button>
+        </div>
+        <div id="cmd-list" class="cmd-list">
+          <div class="muted" style="padding:12px;text-align:center;">输入关键词即时检索知识库与代码图谱</div>
+        </div>
+      </div>
+    </div>
+    <div id="activity-backdrop" class="modal-backdrop" hidden>
+      <div class="activity-modal" role="dialog" aria-modal="true" aria-label="后台任务与执行日志">
+        <div class="cmd-head" style="justify-content:space-between;">
+          <span id="activity-title" class="card-title">后台任务与执行日志</span>
+          <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+            <button id="activity-refresh" class="btn sm ghost" type="button">刷新</button>
+            <button id="activity-clear" class="btn sm ghost" type="button">清空历史</button>
+            <button id="activity-close" class="btn sm" type="button">Esc</button>
+          </div>
+        </div>
+        <div id="activity-list" class="activity-list"></div>
+      </div>
+    </div>
+    <div id="agent-launch-backdrop" class="modal-backdrop" hidden>
+      <div class="agent-launch-modal" role="dialog" aria-modal="true" aria-label="启动 Agent 处理">
+        <div class="cmd-head" style="justify-content:space-between;">
+          <span id="agent-launch-title" class="card-title">启动 Agent 处理</span>
+          <button id="agent-launch-close" class="btn sm" type="button">Esc</button>
+        </div>
+        <div id="agent-launch-body" class="agent-launch-body"></div>
+      </div>
+    </div>
+    <div id="artifact-backdrop" class="modal-backdrop" hidden>
+      <div class="artifact-modal" role="dialog" aria-modal="true" aria-label="产物预览">
+        <div class="cmd-head artifact-modal-head">
+          <div class="artifact-modal-top">
+            <div class="artifact-modal-title-wrap">
+              <span id="artifact-modal-title" class="card-title mono">report.md</span>
+              <span id="artifact-modal-meta" class="muted mono"></span>
+            </div>
+            <button id="artifact-close" class="btn sm" type="button">Esc</button>
+          </div>
+          <div class="artifact-modal-actions">
+            <button id="artifact-back-btn" class="btn sm ghost artifact-back-btn" type="button" hidden aria-label="返回上一篇" data-tip="返回上一篇"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg></button>
+            <select id="artifact-target-lang" class="select sm" style="width:94px;" aria-label="翻译目标语言">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+            </select>
+            <button id="artifact-translate-btn" class="btn sm ai" type="button" data-tip="使用已配置的外部 LLM 做纯只读翻译展示，不修改任何源文件"><span class="ai-spark" aria-hidden="true">✦</span> <span id="artifact-translate-label">译成中文</span></button>
+            <button id="artifact-toggle-view" class="btn sm ghost" type="button" hidden>看原文</button>
+            <button id="artifact-toggle-raw" class="btn sm ghost" type="button" hidden>源码</button>
+            <button id="artifact-copy-btn" class="btn sm ghost" type="button" data-tip="复制当前显示的原文或译文内容">复制</button>
+            <button id="artifact-open-editor-btn" class="btn sm ghost" type="button" hidden data-tip="在宿主编辑器中打开">打开</button>
+          </div>
+        </div>
+        <div id="artifact-modal-banner" class="artifact-modal-banner" hidden></div>
+        <div id="artifact-modal-body" class="artifact-modal-body"></div>
+      </div>
+    </div>
+    <div id="floating-tooltip" class="floating-tooltip" role="tooltip" hidden></div>
+  </div>
+
+  <script>
+/* @SCRIPTS */
+  </script>
+</body>
+</html>

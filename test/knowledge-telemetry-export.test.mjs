@@ -419,3 +419,94 @@ test('ew-knowledge-curate skill package passes strict validation in a committed 
   assert.equal(validated.session_mode, 'none');
   assert.equal(validated.disable_model_invocation, false);
 });
+
+test('incremental Wiki updates union promoted_from, warn on missing promoted_from with memory evidence, normalize merged_from/supersedes memory refs, and survive telemetry rebuild', async t => {
+  const root = await makeTempDir(t, 'evolve-tel-promote-update-');
+
+  // Seed existing Wiki entry and 4 episodic memories
+  await runCliJson(root, 'kb', 'add', '--kind', 'reference', '--id', 'ops-playbook',
+    '--title', 'Ops Playbook', '--evidence', 'doc:ops', '--apply',
+    'Standard operational guidelines.');
+  for (const [id, text] of [
+    ['ep-batch-1', 'Batch 1 retry timeout is 3000ms.'],
+    ['ep-batch-2', 'Batch 2 circuit breaker opens after 5 failures.'],
+    ['ep-merged', 'Merged memory about connection pool max 20.'],
+    ['ep-noisy', 'Noisy contradictory memory with only conflict feedback.'],
+  ]) {
+    await runCliJson(root, 'kb', 'add', '--id', id, '--type', 'verified_fix', text, '--evidence', `msg:${id}`);
+    // Trigger 2 reads so all become promotion candidates
+    await runCliJson(root, 'kb', 'get', id);
+    await runCliJson(root, 'kb', 'get', id);
+  }
+  // Give ep-noisy negative feedback only -> must not be recommended for promotion
+  const noisyReads = join(root, 'reads-noisy.json');
+  await runCliJson(root, 'kb', 'get', 'ep-noisy', '--reads', noisyReads);
+  await runCliJson(root, 'kb', 'feedback', 'ep-noisy', '--reads', noisyReads,
+    '--outcome', 'conflict', '--evidence', 'run:noisy-check');
+
+  const beforeAnalytics = await runCliJson(root, 'kb', 'analytics', '--scope', 'project');
+  const beforeIds = new Set(beforeAnalytics.items.promotion_candidates.map(item => item.id));
+  assert.equal(beforeIds.has('ep-batch-1'), true);
+  assert.equal(beforeIds.has('ep-batch-2'), true);
+  assert.equal(beforeIds.has('ep-merged'), true);
+  assert.equal(beforeIds.has('ep-noisy'), false, 'pure negative-feedback memory must not be in promotion_candidates');
+
+  const compactBefore = await execFileAsync(process.execPath, [
+    cliPath, '--root', root, 'kb', 'analytics', '--scope', 'project', '--format', 'compact',
+  ], { encoding: 'utf8' });
+  assert.match(compactBefore.stdout, /promoted_from/);
+
+  // 1. Update existing Wiki with memory: evidence WITHOUT --promoted-from -> must emit warning
+  const warnProposal = await runCliJson(root, 'kb', 'update', 'entries/ops-playbook',
+    '--evidence', 'memory:ep-batch-1',
+    'Standard operational guidelines.\n\n- Batch 1 retry timeout is 3000ms.');
+  assert.equal(warnProposal.state, 'pending');
+  assert.ok(Array.isArray(warnProposal.warnings) && warnProposal.warnings.length === 1);
+  assert.match(warnProposal.warnings[0], /memory:ep-batch-1/);
+  assert.match(warnProposal.warnings[0], /promoted_from/);
+
+  // 2. Batch 1 update WITH --promoted-from -> no warning, applies cleanly
+  const batch1 = await runCliJson(root, 'kb', 'update', 'entries/ops-playbook',
+    '--promoted-from', 'memory:ep-batch-1', '--evidence', 'memory:ep-batch-1', '--apply',
+    'Standard operational guidelines.\n\n- Batch 1 retry timeout is 3000ms.');
+  assert.equal(batch1.state, 'applied');
+  assert.equal(batch1.warnings, undefined);
+
+  // 3. Batch 2 metadata-only update WITH --promoted-from memory:ep-batch-2 -> must UNION with ep-batch-1 (not overwrite!)
+  const batch2 = await runCliJson(root, 'kb', 'update', 'entries/ops-playbook',
+    '--promoted-from', 'memory:ep-batch-2', '--evidence', 'memory:ep-batch-2', '--apply');
+  assert.equal(batch2.state, 'applied');
+  assert.equal(batch2.warnings, undefined);
+
+  // 4. Merge ep-merged via --merged-from memory:ep-merged -> normalizes prefix in lineage & clears promotion_candidates
+  const batch3 = await runCliJson(root, 'kb', 'update', 'entries/ops-playbook',
+    '--merged-from', 'memory:ep-merged', '--evidence', 'memory:ep-merged', '--apply');
+  assert.equal(batch3.state, 'applied');
+
+  const wikiContent = await readFile(join(root, 'wiki', 'entries', 'ops-playbook.md'), 'utf8');
+  assert.match(wikiContent, /memory:ep-batch-1/);
+  assert.match(wikiContent, /memory:ep-batch-2/);
+  assert.match(wikiContent, /memory:ep-merged/);
+
+  const lineageWiki = await runCliJson(root, 'kb', 'lineage', 'entries/ops-playbook');
+  assert.ok(lineageWiki.promoted_from.some(edge => edge.from_id === 'ep-batch-1' && edge.from_kind === 'memory'));
+  assert.ok(lineageWiki.promoted_from.some(edge => edge.from_id === 'ep-batch-2' && edge.from_kind === 'memory'));
+  assert.ok(lineageWiki.merges.some(edge => edge.to_id === 'ep-merged' && edge.to_kind === 'memory'));
+
+  const lineageMerged = await runCliJson(root, 'kb', 'lineage', 'ep-merged');
+  assert.ok(lineageMerged.merged_into.some(edge => edge.from_id === 'entries/ops-playbook'));
+
+  const afterAnalytics = await runCliJson(root, 'kb', 'analytics', '--scope', 'project');
+  const afterIds = new Set(afterAnalytics.items.promotion_candidates.map(item => item.id));
+  assert.equal(afterIds.has('ep-batch-1'), false);
+  assert.equal(afterIds.has('ep-batch-2'), false);
+  assert.equal(afterIds.has('ep-merged'), false);
+
+  // 5. Deleting telemetry.db: active Wiki frontmatter promoted_from/merged_from still suppresses re-listing
+  await rm(join(root, '.evolve', 'telemetry.db'), { force: true });
+  const rebuiltAnalytics = await runCliJson(root, 'kb', 'analytics', '--scope', 'project');
+  const rebuiltIds = new Set(rebuiltAnalytics.items.promotion_candidates.map(item => item.id));
+  assert.equal(rebuiltIds.has('ep-batch-1'), false);
+  assert.equal(rebuiltIds.has('ep-batch-2'), false);
+  assert.equal(rebuiltIds.has('ep-merged'), false);
+});

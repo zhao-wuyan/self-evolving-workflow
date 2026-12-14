@@ -150,17 +150,16 @@ export async function handleSkillOpsCommand(
   }
   if (action === 'validate') {
     const {
-      discoverWorkflowCommands, scanWorkingTreeSkillDrift, validateWorkflowSkill, workflowHead,
+      discoverWorkflowCommands, scanWorkingTreeSkillDrift, validateWorkflowSkill,
     } = await import('../workflow-skills.js');
     const workingTree = Boolean(values['working-tree']);
     if (values.all) {
-      const commit = workflowHead(root);
-      const commands = discoverWorkflowCommands(root, commit);
+      const commands = discoverWorkflowCommands(root);
       if (!commands.length) throw new InputError('No committed Skill packages found in this project');
       const dirtyFiles = scanWorkingTreeSkillDrift(root);
       const results = commands.map(command => {
         try {
-          return { command, ok: true, result: validateWorkflowSkill(root, command, commit, { workingTree, dirtyFiles }) };
+          return { command, ok: true, result: validateWorkflowSkill(root, command, undefined, { workingTree, dirtyFiles }) };
         } catch (error) {
           return { command, ok: false, error: error instanceof Error ? error.message : String(error) };
         }

@@ -59,7 +59,11 @@ test('createEvolveMcpServer exposes SEP-1865 UI resource, 3 model-visible tools,
   const readRes = await client.readResource({ uri: PANEL_RESOURCE_URI });
   assert.equal(readRes.contents.length, 1);
   assert.equal(readRes.contents[0].mimeType, RESOURCE_MIME_TYPE);
-  assert.ok(readRes.contents[0].text.includes('<div id="root"></div>'));
+  assert.ok(readRes.contents[0].text.includes('id="evolve-workbench"'));
+  assert.ok(readRes.contents[0].text.includes('id="tabs"'));
+  assert.ok(readRes.contents[0].text.includes('id="cmd-input"'));
+  assert.ok(readRes.contents[0].text.includes('id="activity-list"'));
+  assert.doesNotMatch(readRes.contents[0].text, /https?:\/\/(?:cdn|unpkg|fonts)/i);
   assert.ok(Buffer.byteLength(readRes.contents[0].text, 'utf8') < 10 * 1024 * 1024);
 
   // 2. Model-visible tool budget: strictly only 3 open_* entrypoints
@@ -84,6 +88,10 @@ test('createEvolveMcpServer exposes SEP-1865 UI resource, 3 model-visible tools,
 
   const appOnly = tools.filter(tool => tool.name.startsWith('evolve_app_'));
   assert.ok(appOnly.length >= 25, 'Expected app-only tool suite');
+  assert.ok(appOnly.some(tool => tool.name === 'evolve_app_hook_dismiss'), 'Expected evolve_app_hook_dismiss tool');
+  assert.ok(appOnly.some(tool => tool.name === 'evolve_app_hook_restore'), 'Expected evolve_app_hook_restore tool');
+  assert.ok(appOnly.some(tool => tool.name === 'evolve_app_candidate_dismiss'), 'Expected evolve_app_candidate_dismiss tool');
+  assert.ok(appOnly.some(tool => tool.name === 'evolve_app_candidate_restore'), 'Expected evolve_app_candidate_restore tool');
   for (const tool of appOnly) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['app'], `${tool.name} must restrict visibility to ["app"]`);
     assert.equal(tool._meta?.ui?.resourceUri, PANEL_RESOURCE_URI);
@@ -109,12 +117,15 @@ test('createEvolveMcpServer exposes SEP-1865 UI resource, 3 model-visible tools,
       entry: 'entries/mcp-rule',
       title: 'MCP Visibility Constraint',
       mode: 'constraint',
+      promotedFrom: [`memory:${epiRes.structuredContent.id}`],
       body: 'Only expose lightweight open_* tools to the model.',
-      evidence: ['mcp-test'],
+      evidence: ['mcp-test', `memory:${epiRes.structuredContent.id}`],
     },
   });
   assert.equal(proposed.isError, undefined);
   assert.equal(proposed.structuredContent.state, 'pending');
+  assert.equal(proposed.structuredContent.warnings, undefined);
+  assert.ok(proposed.structuredContent.after.includes(`memory:${epiRes.structuredContent.id}`));
 
   const applied = await client.callTool({
     name: 'evolve_app_wiki_apply',
@@ -129,6 +140,54 @@ test('createEvolveMcpServer exposes SEP-1865 UI resource, 3 model-visible tools,
   assert.equal(doctor.isError, undefined);
   assert.equal(doctor.structuredContent.model.apiKeyConfigured, true);
   assert.equal(JSON.stringify(doctor).includes('sk-mcp-secret-token-777'), false);
+
+  // 6. Unified evolve_app_http_proxy routes /api/v1/studio/* and rejects traversal
+  const statusProxy = await client.callTool({
+    name: 'evolve_app_http_proxy',
+    arguments: { method: 'GET', path: '/api/v1/studio/status' },
+  });
+  assert.equal(statusProxy.isError, undefined);
+  assert.equal(statusProxy.structuredContent.status, 200);
+  assert.equal(statusProxy.structuredContent.data.state, 'connected');
+  assert.ok(statusProxy.structuredContent.data.capabilities.includes('studio-actions'));
+
+  const prefSave = await client.callTool({
+    name: 'evolve_app_http_proxy',
+    arguments: { method: 'POST', path: '/api/v1/studio/prefs', body: { key: 'uiLanguage', value: 'zh-CN' } },
+  });
+  assert.equal(prefSave.structuredContent.status, 200);
+  const prefRead = await client.callTool({
+    name: 'evolve_app_http_proxy',
+    arguments: { method: 'GET', path: '/api/v1/studio/prefs' },
+  });
+  assert.equal(prefRead.structuredContent.data.uiLanguage, 'zh-CN');
+
+  const escapeFile = await client.callTool({
+    name: 'evolve_app_http_proxy',
+    arguments: { method: 'POST', path: '/api/v1/studio/resolve-file', body: { path: '../../etc/passwd' } },
+  });
+  assert.equal(escapeFile.structuredContent.status, 200);
+  assert.equal(escapeFile.structuredContent.data.ok, false);
+
+  // 7. Cross-platform browser fallback (Claude Code / Codex) via openBrowser=true
+  const prevNoBrowser = process.env.EVOLVE_NO_BROWSER;
+  process.env.EVOLVE_NO_BROWSER = '1';
+  try {
+    const webOpened = await client.callTool({
+      name: 'evolve_open_workspace',
+      arguments: { tab: 'kb', openBrowser: true },
+    });
+    assert.equal(webOpened.isError, undefined);
+    assert.match(webOpened.structuredContent.webUrl, /^http:\/\/127\.0\.0\.1:\d+\/\?tab=kb$/);
+    const webRes = await fetch(webOpened.structuredContent.webUrl);
+    assert.equal(webRes.status, 200);
+    const webHtml = await webRes.text();
+    assert.ok(webHtml.includes('id="evolve-workbench"'));
+    assert.ok(webHtml.includes('<meta name="evolve-token"'));
+  } finally {
+    if (prevNoBrowser === undefined) delete process.env.EVOLVE_NO_BROWSER;
+    else process.env.EVOLVE_NO_BROWSER = prevNoBrowser;
+  }
 });
 
 test('bin/evolve-mcp.mjs starts cleanly over stdio JSON-RPC', async t => {
@@ -163,10 +222,12 @@ test('plugin staging includes MCP wrapper/configs, keeps hooks inactive, and pas
     if (kind === 'agy' || kind === 'universal') {
       assert.equal(existsSync(join(dir, 'mcp_config.json')), true);
       const agyCfg = JSON.parse(readFileSync(join(dir, 'mcp_config.json'), 'utf8'));
-      assert.ok(agyCfg.mcpServers['evolve-studio'].args.some(a => a.includes('${PLUGIN_ROOT}/bin/evolve-mcp.mjs')));
+      assert.ok(agyCfg.mcpServers.ui.args.some(a => a.includes('${PLUGIN_ROOT}/bin/evolve-mcp.mjs')));
     }
     if (kind === 'claude' || kind === 'codex' || kind === 'universal') {
       assert.equal(existsSync(join(dir, '.mcp.json')), true);
+      const portableCfg = JSON.parse(readFileSync(join(dir, '.mcp.json'), 'utf8'));
+      assert.ok(portableCfg.mcpServers['evolve-studio'].args.some(a => a.includes('bin/evolve-mcp.mjs')));
     }
 
     const sha1 = pluginBundleSha256(kind, skills, agents);
