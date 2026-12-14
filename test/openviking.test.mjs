@@ -176,7 +176,7 @@ test('CLI and HTTP read the same full Memory bytes and all repository-scoped con
   selectMemory(f.root, record.id, 'share');
   const release = await seed(f);
   const reads = join(f.root, '.agent-memory', 'query-reads.json');
-  const envelope = f.evolve('search', 'Deployment', '--mode', 'context', '--include-memory', '--limit', '1', '--reads', reads);
+  const envelope = f.evolve('search', 'Deployment', '--mode', 'context', '--from', 'kb', '--limit', '1', '--reads', reads);
   assert.equal(envelope.constraints.length, 12);
   assert.ok(envelope.constraints.every(item => !/Retired|Not applicable/.test(item.content)));
   const found = f.evolve('kb', 'search', '00123', '--kind', 'episodic', '--reads', reads, '--verbose');
@@ -272,13 +272,13 @@ test('configuration can unplug OpenViking; outages fall back visibly without byp
   assert.equal(f.evolve('kb', 'search', 'deployment', '--kind', 'episodic').results[0].id, 'local-only');
   const disabled = f.open('disabled', 'sample'); assert.equal(disabled.openviking, undefined);
   f.evolve('openviking', 'config', '--enabled', 'true', '--failure-policy', 'local');
-  const fallback = f.evolve('search', 'deployment', '--mode', 'context', '--include-memory');
+  const fallback = f.evolve('search', 'deployment', '--mode', 'context', '--from', 'kb');
   assert.equal(fallback.knowledge_backend.active, 'local'); assert.match(fallback.knowledge_backend.fallback_reason, /503|UNKNOWN/);
   assert.equal(f.open('offline', 'sample').knowledge_backend.active, 'local');
   const id = `ov:${release.head.release_id}:${Buffer.from('local-only').toString('base64url')}`;
   assert.throws(() => f.evolve('kb', 'get', id, '--kind', 'episodic'));
   f.evolve('openviking', 'config', '--failure-policy', 'fail');
-  assert.throws(() => f.evolve('search', 'deployment', '--mode', 'context', '--include-memory'), /503/);
+  assert.throws(() => f.evolve('search', 'deployment', '--mode', 'context', '--from', 'kb'), /503/);
 });
 
 test('a pinned OpenViking binding fails closed when its project descriptor disappears', async t => {
