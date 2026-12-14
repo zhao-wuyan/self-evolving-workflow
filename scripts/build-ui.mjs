@@ -117,7 +117,7 @@ async function buildUi() {
 
   mkdirSync(dirname(outHtmlPath), { recursive: true });
   writeFileSync(outHtmlPath, html, 'utf8');
-  console.log(`Built dist/app-panel.html (${(size / 1024).toFixed(1)} KiB from ${STYLE_FILES.length} CSS + ${SCRIPT_FILES.length + 1} JS/TS modules)`);
+  console.error(`Built dist/app-panel.html (${(size / 1024).toFixed(1)} KiB from ${STYLE_FILES.length} CSS + ${SCRIPT_FILES.length + 1} JS/TS modules)`);
 }
 
 buildUi().catch(error => {
