@@ -61,13 +61,29 @@ async function needsWasmCodeGraph(group: string | undefined, action: string | un
   const isSessionOpen = group === 'session' && (action === 'open' || action === 'create');
   if (!isSearch && !isSessionOpen) return false;
   if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH === '1') return false;
-  const root = resolve(typeof values.root === 'string' ? values.root : '.');
+  let root = resolve(typeof values.root === 'string' ? values.root : '.');
   if (isSessionOpen && !existsSync(join(root, '.git'))) return false;
   if (isSearch) {
     const scope = typeof values.scope === 'string' ? values.scope : (values.global ? 'global' : 'local');
     if (scope === 'global') return false;
     const from = typeof values.from === 'string' ? values.from.split(',').map(item => item.trim()) : ['all'];
     if (!from.some(item => item === 'code' || item === 'all')) return false;
+    if (values['component-context'] !== undefined && !values.component) return false;
+    if (values.component !== undefined) {
+      if (values.global || values.db !== undefined || values['wiki-root'] !== undefined || typeof values.component !== 'string') {
+        return false;
+      }
+      try {
+        const { resolveComponentRoute } = await import('./component-routing.js');
+        root = resolveComponentRoute(
+          root,
+          values.component,
+          typeof values['component-context'] === 'string' ? values['component-context'] : undefined,
+        );
+      } catch {
+        return false;
+      }
+    }
   }
   const { CodeGraph } = await import('./code.js');
   const ready = () => {

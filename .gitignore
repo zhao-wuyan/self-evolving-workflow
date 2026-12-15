@@ -20,3 +20,7 @@
 *.tgz
 __pycache__/
 *.py[cod]
+
+.pi/extensions
+.omp/extensions
+.agents/evolve-studio-agy.cjs

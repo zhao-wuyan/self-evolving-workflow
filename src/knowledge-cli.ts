@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { componentRoutes, resolveComponentRoute } from './component-routing.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -48,8 +49,12 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
   if (values.json && values.format === 'compact') throw new InputError('Use either --json or --format compact, not both');
   const verbose = Boolean(values.verbose);
   let openvikingSyncTracker: OpenVikingSyncTracker | undefined;
+  let routedRoot: string | undefined;
   const print = (result: unknown, pretty = verbose): void => {
-    const output = withOpenVikingSync(result, openvikingSyncTracker);
+    const annotate = (item: unknown) => routedRoot && item && typeof item === 'object'
+      ? { ...item, component_root: routedRoot } : item;
+    const synced = withOpenVikingSync(result, openvikingSyncTracker);
+    const output = Array.isArray(synced) ? synced.map(annotate) : annotate(synced);
     process.stdout.write(JSON.stringify(output, null, pretty ? 2 : 0) + '\n');
   };
 
@@ -57,8 +62,24 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
   const hookInput: unknown = isHookCommand ? await readMemoryHookInput() : undefined;
   const rawRoot = isHookCommand && values['root-b64'] !== undefined
     ? Buffer.from(values['root-b64'], 'base64url').toString('utf8') : values.root ?? '.';
-  const root = isHookCommand ? resolveHookRoot(rawRoot, hookInput) : resolve(rawRoot);
+  let root = isHookCommand ? resolveHookRoot(rawRoot, hookInput) : resolve(rawRoot);
   if (!root) return print(action === 'host-hook' && values.host === 'agy' ? { decision: 'stop' } : {});
+
+  if (command === 'code' && action === 'roots') {
+    if (values.component !== undefined || values['component-context'] !== undefined) throw new InputError('code roots lists the host routes; omit --component');
+    return print({ root, components: componentRoutes(root) });
+  }
+  if (values['component-context'] !== undefined && !values.component) throw new InputError('--component-context requires --component');
+  if (values.component !== undefined) {
+    const allowed = command === 'search' || command === 'code' ||
+      (command === 'kb' && ['get', 'search', 'list'].includes(action ?? ''));
+    if (!allowed || values.scope === 'global' || values.global || values.db !== undefined || values['wiki-root'] !== undefined) {
+      throw new InputError('--component supports project search, code and kb get/search/list without storage overrides');
+    }
+    root = resolveComponentRoute(root, values.component, values['component-context']);
+    routedRoot = root;
+    process.stderr.write(`[evolve:component] ${values.component} -> ${root} (${values['component-context']})\n`);
+  }
 
   const globalRoot = evolveDir(homedir());
   const explicitIsolation = values.db !== undefined || values['wiki-root'] !== undefined;
@@ -122,7 +143,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
   let readSourcesPending: Promise<KnowledgeSources> | undefined;
   const readSources = () => (readSourcesPending ??= openKnowledgeSources(root, {
     session: workflowSession, db: values.db, namespace: values.namespace,
-    wikiRoot: values['wiki-root'], traceFile, memoryBackend: backend, includeMemory: true,
+    wikiRoot: values['wiki-root'], traceFile, memoryBackend: backend, includeMemory: true, readOnly: true,
   }));
 
   const withTrace = (result: unknown) => {
@@ -151,6 +172,7 @@ export async function runKnowledgeCli(argv: string[], invocation: 'evolve' = 'ev
     occurredBefore: typeof values['occurred-before'] === 'string' ? values['occurred-before'] : undefined,
     limit, page, hop, knowledgeReads, fromSearchId: values['from-search'],
     telemetrySession: values.session,
+    ...(routedRoot ? { trackUsage: false } : {}),
   };
 
   const stores: MemoryStore[] = [];

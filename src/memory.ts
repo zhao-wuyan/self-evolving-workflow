@@ -1756,6 +1756,7 @@ export class MemoryStore {
       MemorySearchOptions,
       'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId' | 'occurredAfter' | 'occurredBefore'
     >,
+    searchTimeMs?: number,
   ): {
     where: string;
     args: SQLInputValue[];
@@ -1763,6 +1764,11 @@ export class MemoryStore {
     const clauses = ['m.namespace = ?'];
     const args: SQLInputValue[] = [this.namespace];
     const cols = this.tableColumns('memory_records');
+    // 仅在默认有效记录检索中排除到期项。列表和历史查询仍可用于审计。
+    if (searchTimeMs !== undefined && (options.status ?? 'active') === 'active' && cols.has('valid_until')) {
+      clauses.push('(m.valid_until IS NULL OR m.valid_until > ?)');
+      args.push(new Date(searchTimeMs).toISOString());
+    }
     for (const field of ['type', 'scene', 'session'] as const) {
       if (options[field] !== undefined) {
         clauses.push(`m.${field} = ?`);
@@ -1903,7 +1909,7 @@ export class MemoryStore {
     }
     const db = this.db!;
     const fields = this.selectRecordFields;
-    const { where, args } = this.filterWhere(options);
+    const { where, args } = this.filterWhere(options, nowMs);
     const factorFor = (usageMap: Map<string, KnowledgeUsageRecord>) => (item: Hit) => {
       if (!shouldDecay) return 1;
       const usage = usageMap.get(item.id);
@@ -2209,7 +2215,8 @@ export class MemoryStore {
     const queryEntities = normalizeSeedEntities(rawEntities);
     if (!queryEntities.length) return [];
     const db = this.db!;
-    const { where, args } = this.filterWhere(options);
+    const nowMs = options.nowMs ?? Date.now();
+    const { where, args } = this.filterWhere(options, nowMs);
     const graphHits = traverseMemoryGraph(db, {
       namespace: this.namespace,
       whereSql: where,
@@ -2226,7 +2233,6 @@ export class MemoryStore {
       `SELECT ${this.selectRecordFields}, m.key AS _memKey FROM memory_records m WHERE m.key IN (${placeholders})`,
     ).all(...keys) as Array<Row & { _memKey: number }>;
     const shouldDecay = options.applyDecay !== false;
-    const nowMs = options.nowMs ?? Date.now();
     const rawHits: Hit[] = [];
     for (const { _memKey, ...row } of rows) {
       const gHit = hitByKey.get(_memKey);

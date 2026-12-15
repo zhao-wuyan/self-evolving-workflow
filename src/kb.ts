@@ -830,9 +830,12 @@ export class KnowledgeStore {
     return { deleted: false };
   }
 
-  constraints(filters: KnowledgeFilters = {}): KnowledgeRecord[] {
+  constraints(
+    filters: KnowledgeFilters = {},
+    relevance?: (page: ReturnType<Wiki['constraints']>[number]) => number,
+  ): KnowledgeRecord[] {
     const { wikiContext } = validateFilters(filters);
-    const matched: Array<{ page: ReturnType<Wiki['constraints']>[number]; scope: KnowledgeLayerScope; specificity: number }> = [];
+    const matched: Array<{ page: ReturnType<Wiki['constraints']>[number]; scope: KnowledgeLayerScope; specificity: number; relevance: number }> = [];
     const seen = new Set<string>();
     const lookupScope = lookupScopeRecord(filters);
 
@@ -844,6 +847,7 @@ export class KnowledgeStore {
         matched.push({
           page,
           scope: layer.scope,
+          relevance: relevance?.(page) ?? 0,
           specificity: page.entry ? contextSpecificity(page.entry, wikiContext) : 0,
         });
       }
@@ -852,6 +856,7 @@ export class KnowledgeStore {
     matched.sort((left, right) =>
       right.specificity - left.specificity ||
       Number(right.scope === 'project') - Number(left.scope === 'project') ||
+      right.relevance - left.relevance ||
       left.page.id.localeCompare(right.page.id),
     );
 

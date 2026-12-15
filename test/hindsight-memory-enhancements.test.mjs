@@ -31,6 +31,44 @@ function runCli(args, cwd) {
   return JSON.parse(stdout);
 }
 
+test('context collapses identical text within a scope before limiting, retaining audit records and other scopes', async t => {
+  const project = new MemoryStore(':memory:');
+  const global = new MemoryStore(':memory:');
+  t.after(() => { project.close(); global.close(); });
+  const kb = new KnowledgeStore([{ scope: 'project', memory: project }, { scope: 'global', memory: global }]);
+  const content = 'RouteProbe shared note';
+  await project.put({ content, type: 'work_method', priority: 90 });
+  await project.put({ content, type: 'work_fact', priority: 80 });
+  await project.put({ content: 'RouteProbe distinct note', priority: 10 });
+  await global.put({ content, priority: 70 });
+  const result = await unifiedSearch({ kb }, 'RouteProbe', {
+    mode: 'context', from: 'kb', limit: 3, applyDecay: false, explore: false,
+  });
+  assert.equal(result.episodic.length, 3);
+  assert.deepEqual(result.episodic.filter(r => r.content === content).map(r => r.scope).sort(), ['global', 'project']);
+  assert.equal(project.list().results.length, 3);
+});
+
+test('context deduplicates episodic content before bounded exploration so duplicates never steal the exploration slot', async t => {
+  const project = new MemoryStore(':memory:');
+  t.after(() => project.close());
+  const kb = new KnowledgeStore([{ scope: 'project', memory: project }]);
+  const shared = 'ExploreDedupProbe alpha';
+  await project.put({ id: 'a1-shared', content: shared, type: 'work_method' });
+  await project.put({ id: 'a2-item', content: 'ExploreDedupProbe bravo' });
+  await project.put({ id: 'a3-item', content: 'ExploreDedupProbe charlie' });
+  await project.put({ id: 'a4-item', content: 'ExploreDedupProbe delta' });
+  await project.put({ id: 'a5-dup', content: shared, type: 'work_fact' });
+  await project.put({ id: 'a6-fresh', content: 'ExploreDedupProbe echo' });
+  for (let i = 0; i < 5; i++) project.recordHits(['a1-shared', 'a2-item', 'a3-item', 'a4-item']);
+  project.recordHits(['a5-dup']);
+  for (let i = 0; i < 2; i++) project.recordHits(['a6-fresh']);
+  const result = await unifiedSearch({ kb }, 'ExploreDedupProbe', {
+    mode: 'context', from: 'kb', limit: 4, applyDecay: false, explore: true, trackUsage: false,
+  });
+  assert.deepEqual(result.episodic.map(r => r.id), ['a1-shared', 'a2-item', 'a3-item', 'a6-fresh']);
+});
+
 test('bi-temporal fields: groundMemories derives occurredAt, updates preserve it, supersession sets validUntil, and temporal search filters/boosts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'evolve-bitemporal-'));
   try {
@@ -303,4 +341,21 @@ test('telemetry-driven living observations aggregate hot topics, detect conflict
     memory?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('active search respects expiry before pagination and graph expansion while preserving history', async t => {
+  const memory = new MemoryStore(':memory:');
+  t.after(() => memory.close());
+  const validUntil = '2026-02-01T00:00:00.000Z';
+  const nowMs = Date.parse(validUntil);
+  const expired = await memory.put({ id: 'a-expired', content: 'ExpiryProbe stale', validUntil, priority: 90 });
+  const current = await memory.put({ id: 'b-current', content: 'ExpiryProbe current', priority: 10 });
+  const options = { nowMs, limit: 1, applyDecay: false };
+  const search = async extra => (await memory.search('ExpiryProbe', { ...options, ...extra })).results.map(r => r.id);
+  assert.deepEqual(await search({ nowMs: nowMs - 1 }), [expired.id]);
+  assert.deepEqual(await search({}), [current.id]);
+  assert.deepEqual(await search({ status: 'all', limit: 10 }), [expired.id, current.id]);
+  assert.deepEqual(memory.searchByEntities(['ExpiryProbe'], { nowMs }).map(r => r.id), [current.id]);
+  assert.equal(memory.get(expired.id).validUntil, validUntil);
+  assert.equal(memory.list().results.length, 2);
 });

@@ -194,3 +194,33 @@ evolve skill workflows show ew-impeccable
 不会静默回退。每个进程固定一个后端，切换配置后须重启长驻进程。
 配置的包应为可信本地构建；加载 SDK 会执行其中的代码。此选项不负责下载、
 构建或更新 SDK，也不改变组件代码索引的范围。
+
+## 显式选择组件仓库
+
+在可信宿主的本机 `.evolve/config.json` 中登记独立组件。以下示例使用相对宿主根目录的路径。
+将占位符替换为已核验的依赖文件的 SHA-256（64 位小写十六进制）。
+
+```json
+{
+  "components": {
+    "widgets": {
+      "root": "../widgets",
+      "context": "local-debug",
+      "guards": [{ "path": "dependencies.txt", "sha256": "<sha256>" }]
+    }
+  }
+}
+```
+
+```sh
+evolve code roots
+evolve search Widget --component widgets --component-context local-debug --scope project
+```
+
+`code roots` 列出本机路径、上下文及可用状态。普通查询不会遍历其他仓库。
+选择组件时必须同时确认上下文。校验文件必须位于宿主项目内，任一指纹变化或文件缺失时须重新核验依赖。
+指纹只验证文件内容，不解析依赖或证明用户权限。仅配置可信组件，组件的 SDK 配置可能加载本地代码。
+
+支持 `search`、`code`（含在组件目录执行索引构建与同步）和 `kb get/search/list`。
+显式选择组件后，项目根目录切换到该组件，不合并宿主索引。默认仍可读取全局知识，
+仅需组件知识时指定 `--scope project`。不允许通过组件入口执行知识写入命令或覆盖存储位置。
