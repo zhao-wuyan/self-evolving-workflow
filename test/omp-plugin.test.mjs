@@ -377,6 +377,10 @@ test('OMP workflow control uses the bundled CLI, rejects root escape and reports
   await assert.rejects(runBundledWorkflow(f.root, ['skill', 'status', '--root-b64', Buffer.from('..').toString('base64')]), /root is fixed/);
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'lint', '--db', '../other.db']), /root is fixed/);
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'lint', '--wiki-root', '../wiki']), /root is fixed/);
+  await assert.rejects(runBundledWorkflow(f.root, ['code', 'search', 'x', '--component', 'widgets']), /root is fixed/);
+  await assert.rejects(runBundledWorkflow(f.root, ['code', 'search', 'x', '--component=widgets']), /root is fixed/);
+  await assert.rejects(runBundledWorkflow(f.root, ['code', 'search', 'x', '--component-context', 'local-debug']), /root is fixed/);
+  await assert.rejects(runBundledWorkflow(f.root, ['code', 'roots']), /OMP supports Code Graph/);
   await assert.rejects(runBundledWorkflow(f.root, ['skill', 'status', '--scope', 'user']), /restricted to the current project root/);
   await assert.rejects(runBundledWorkflow(f.root, ['skill', 'install', '--global']), /restricted to the current project root/);
   await assert.rejects(runBundledWorkflow(f.root, ['skill', 'inspect', '--path', '../other']), /restricted to the current project root/);

@@ -72,7 +72,7 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
   if (argv[0] === 'openviking' && argv.slice(2).some(arg => !/^(?:--(?:entry|runner|scenarios|apply)(?:=|$))/.test(arg) && arg.startsWith('-'))) {
     throw new InputError('Invalid OpenViking policy option');
   }
-  const rootEscapeFlags = ['--root', '--root-b64', '--db', '--wiki-root'];
+  const rootEscapeFlags = ['--root', '--root-b64', '--db', '--wiki-root', '--component', '--component-context'];
   if (argv.some(arg => rootEscapeFlags.some(flag => arg === flag || arg.startsWith(`${flag}=`)))) {
     throw new InputError('The project root is fixed by the OMP context');
   }
