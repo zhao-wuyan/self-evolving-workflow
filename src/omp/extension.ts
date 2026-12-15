@@ -9,14 +9,18 @@ import { registerOmpStatus } from './status.js';
 import { emptyHostKnowledge, hostKnowledgeAccess, type HostKnowledgeEvent } from './host-knowledge.js';
 import { knowledgeToolDefinitions, prepareKnowledgeTool } from '../workflow-knowledge-tools.js';
 import { WorkflowStore } from '../workflow-runtime.js';
-import { runBundledWorkflow } from './cli-bridge.js';
+import { Wiki } from '../wiki.js';
+import { listWikiChanges } from '../wiki-change.js';
+import { runBundledWikiApply, runBundledWorkflow } from './cli-bridge.js';
 import type { KnowledgeSourceBinding, OmpContext, OmpExtensionApi, OmpInvocationContext, OmpToolResult, RunBinding } from './contract.js';
 
 const associationType = 'self-evolving-workflow.knowledge.v1';
+const wikiGuidance = 'Project Wiki via evolve_workflow: stage ["kb","propose","<file.json>","--evidence","<ref>"], list ["kb","changes"], inspect ["kb","changes","<change-id>"]. Show the diff before requesting ["kb","apply","<change-id>"]. Only the main session can request interactive approval for one exact ID.';
 const ompRoutingGuidance = [
   'OMP Evolve plugin routing: use built-in Evolve tools instead of running `evolve` or `node dist/workflow-cli.js` in bash.',
   '- Wiki & memory lookup: `evolve_wiki_context`, `evolve_wiki_reference`, `evolve_memory_search`, `evolve_memory_get`.',
   '- Bound Run Skill & artifact reads: `evolve_run_binding`, `evolve_read_skill`, `evolve_read_artifact`.',
+  '- ' + wikiGuidance,
   '- Code graph, history signals, episodic memory writes, consolidation, diagnostics, feedback, lint, reminders, Session/Run/Skill control & harvest: `evolve_workflow` with argv (e.g. `["code","search","<symbol>"]`, `["code","graph","<id>"]`, `["history","collect"]`, `["history","search","<query>"]`, `["kb","add","<memory>","--kind","episodic",...]`, `["kb","update","<id>","<memory>","--kind","episodic"]`, `["kb","topics"]`, `["kb","consolidate","--dry-run"]`, `["kb","closeouts"]`, `["kb","doctor"]`, `["kb","storage"]`, `["kb","feedback","<id>","--reads","<file>","--outcome","<outcome>"]`, `["kb","lint"]`, `["kb","reminders"]`, `["session",...]`, `["run",...]`, `["skill","sync",...]`, `["kb","harvest",...]`).',
 ].join('\n');
 
@@ -220,7 +224,7 @@ export default function ompExtension(api: OmpExtensionApi) {
   });
   api.registerTool({
     name: 'evolve_workflow', label: 'Evolve workflow', approval: 'exec',
-    description: 'Run session, run (including run task), skill control (list/install/sync/status/validate/inspect/workflows), code graph (build/sync/search/graph/callers/callees/trace), run history signals (history collect/list/search/show), episodic memory writes/consolidation/diagnostics/feedback/lint/reminders (kb add/update with --kind episodic, kb topics/consolidate/closeouts/doctor/storage preview/feedback/sources/lint/reminders) and knowledge closeout (kb harvest session/receipt/conversation/skill/pending, kb candidates show) through the bundled CLI using argv (no shell, no global evolve). Use ["code","search","<symbol>"] or ["code","graph","<id>"] for local code graph queries; use ["history","collect"] / ["history","search","<query>"] for cross-host signal collection and search; use ["kb","add","<memory>","--kind","episodic",...] or ["kb","update","<id>","<memory>","--kind","episodic"] to record working memory; use ["kb","topics"] or ["kb","consolidate","--mode","auto","--dry-run"] for dynamic topic inspection and non-destructive cold memory folding; use ["kb","closeouts",sessionId] / ["kb","doctor"] / ["kb","storage"] / ["kb","feedback",id,"--reads",file,"--outcome",outcome] / ["kb","reminders"] for closeout diagnostics, feedback and reminders; use ["kb","harvest","session",sessionId,"--project",projectId] or ["kb","harvest","pending"] to generate review candidates with the OMP memory role; inspect via ["kb","candidates","show",receiptId,"--project",projectId]. This tool does not publish Wiki changes or run kb storage --apply. For OpenViking policy use ["openviking","policy"] to inspect; identify an existing reproducible Skill entry, runner and scenarios from the repository or verified Run evidence, then pass --entry, --runner and --scenarios to preview. Never guess tests. Summarize the preview; re-submit the same arguments with --apply <preview_id> to request approval for a local Git commit, not a release. Personal experience accepts status/search/get only. Install cross-host project Skills with ["skill","install","--scope","project","--host","agy","--yes"] into .agents/skills/ (or --host omp into .omp/skills/), or sync local project skills/ packages via ["skill","sync","--scope","project","--host","agy"], then commit them. Inspect skill status before upgrading; --upgrade replaces local modifications without merging.',
+    description: wikiGuidance + ' Run session, run (including run task), skill control (list/install/sync/status/validate/inspect/workflows), code graph (build/sync/search/graph/callers/callees/trace), run history signals (history collect/list/search/show), episodic memory writes/consolidation/diagnostics/feedback/lint/reminders (kb add/update with --kind episodic, kb topics/consolidate/closeouts/doctor/storage preview/feedback/sources/lint/reminders) and knowledge closeout (kb harvest session/receipt/conversation/skill/pending, kb candidates show) through the bundled CLI using argv (no shell, no global evolve). Use ["code","search","<symbol>"] or ["code","graph","<id>"] for local code graph queries; use ["history","collect"] / ["history","search","<query>"] for cross-host signal collection and search; use ["kb","add","<memory>","--kind","episodic",...] or ["kb","update","<id>","<memory>","--kind","episodic"] to record working memory; use ["kb","topics"] or ["kb","consolidate","--mode","auto","--dry-run"] for dynamic topic inspection and non-destructive cold memory folding; use ["kb","closeouts",sessionId] / ["kb","doctor"] / ["kb","storage"] / ["kb","feedback",id,"--reads",file,"--outcome",outcome] / ["kb","reminders"] for closeout diagnostics, feedback and reminders; use ["kb","harvest","session",sessionId,"--project",projectId] or ["kb","harvest","pending"] to generate review candidates with the OMP memory role; inspect via ["kb","candidates","show",receiptId,"--project",projectId]. This tool does not run kb storage --apply. For OpenViking policy use ["openviking","policy"] to inspect; identify an existing reproducible Skill entry, runner and scenarios from the repository or verified Run evidence, then pass --entry, --runner and --scenarios to preview. Never guess tests. Summarize the preview; re-submit the same arguments with --apply <preview_id> to request approval for a local Git commit, not a release. Personal experience accepts status/search/get only. Install cross-host project Skills with ["skill","install","--scope","project","--host","agy","--yes"] into .agents/skills/ (or --host omp into .omp/skills/), or sync local project skills/ packages via ["skill","sync","--scope","project","--host","agy"], then commit them. Inspect skill status before upgrading; --upgrade replaces local modifications without merging.',
     parameters: z.object({ argv: z.array(z.string()) }),
     execute: (id, args, signal, _onUpdate, ctx) => invoke(id, ctx, signal, async (context, guard) => {
       const argv = args.argv;
@@ -236,7 +240,25 @@ export default function ompExtension(api: OmpExtensionApi) {
         }
         guard();
       }
-      const result = await runBundledWorkflow(context.root, argv, signal, mainSession ? 'main' : 'sub');
+      let result;
+      if (Array.isArray(argv) && argv[0] === 'kb' && argv[1] === 'apply') {
+        if (!mainSession) return toolResult({ status: 'deferred', reason: 'Wiki approval requires the main session' });
+        if (!ctx.hasUI) throw new InputError('OMP kb apply requires interactive approval');
+        if (argv.length !== 3 || typeof argv[2] !== 'string' || !argv[2]) {
+          throw new InputError('Supply exactly one Wiki change ID without options');
+        }
+        const [change] = listWikiChanges(new Wiki(context.root), { id: argv[2] });
+        if (!change) throw new InputError('Wiki change not found in the current project');
+        if (change.state !== 'pending') return toolResult({ status: change.state, id: change.id });
+        ctx.ui.notify(`变更前\n${change.before ?? '（新建）'}\n变更后\n${change.after}`, 'info');
+        const message = [context.root, `${change.operation} ${change.entry}`, change.id,
+          ...(change.review ? [change.review.relationship] : [])].join('\n');
+        if (!await ctx.ui.confirm('确认将这项变更写入项目 Wiki？', message)) return toolResult({ status: 'cancelled' });
+        guard();
+        result = await runBundledWikiApply(context.root, change.id, signal);
+      } else {
+        result = await runBundledWorkflow(context.root, argv, signal, mainSession ? 'main' : 'sub');
+      }
       guard();
       return { ...toolResult(result), ...(result.exit_code !== 0 ? { isError: true } : {}) };
     }),

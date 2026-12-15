@@ -47,6 +47,11 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
   if (argv[0] === 'kb') {
     const isHarvest = argv[1] === 'harvest' && ['session', 'receipt', 'conversation', 'skill', 'pending'].includes(argv[2]);
     const isCandidatesShow = argv[1] === 'candidates' && argv[2] === 'show';
+    const isWikiReview = argv[1] === 'propose' || argv[1] === 'changes';
+    if (isWikiReview && argv.some((arg, i) => arg === '--global' || arg === '--scope=global' ||
+        (arg === '--scope' && argv[i + 1] === 'global') || arg === '--apply' || arg.startsWith('--apply='))) {
+      throw new InputError('OMP Wiki review is limited to the current project; use kb apply <change-id> for interactive approval');
+    }
     const isReadOnlyKb = argv[1] === 'sources' || argv[1] === 'lint' || argv[1] === 'closeouts' || argv[1] === 'doctor' || argv[1] === 'analytics' || argv[1] === 'lineage' || argv[1] === 'topics';
     const isConflictsRead = argv[1] === 'conflicts' && argv[2] !== 'resolve';
     const isStoragePreview = argv[1] === 'storage' && !argv.slice(2).some(arg => arg === '--apply' || arg.startsWith('--apply='));
@@ -64,8 +69,8 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
       }
     } else if (argv[1] === 'storage' && !isStoragePreview) {
       throw new InputError('OMP kb storage supports read-only preview only; --apply requires explicit authorization');
-    } else if (!isHarvest && !isCandidatesShow && !isReadOnlyKb && !isConflictsRead && !isStoragePreview && !isFeedback && !isConsolidate && !isReminders) {
-      throw new InputError('OMP knowledge closeout supports harvest, candidates show, closeouts, doctor, storage preview, feedback, sources, lint, analytics, conflicts, lineage, topics, consolidate, reminders, and episodic add/update only; publication requires explicit approval');
+    } else if (!isHarvest && !isCandidatesShow && !isWikiReview && !isReadOnlyKb && !isConflictsRead && !isStoragePreview && !isFeedback && !isConsolidate && !isReminders) {
+      throw new InputError('OMP knowledge closeout supports harvest, candidates show, propose, changes, closeouts, doctor, storage preview, feedback, sources, lint, analytics, conflicts, lineage, topics, consolidate, reminders, and episodic add/update only; publication requires explicit approval');
     }
   }
   if (argv[0] === 'openviking' && argv[1] !== 'policy') throw new InputError('OMP Agent may only manage OpenViking policy');
@@ -100,6 +105,10 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
 }
 
 // 仅供已确认的交互命令调用，不扩大模型可传入的 argv 范围。
+export function runBundledWikiApply(root: string, changeId: string, signal?: AbortSignal) {
+  return runBundledCli(root, ['kb', 'apply', changeId, '--scope', 'project'], signal, 'main');
+}
+
 export function runBundledOpenVikingSync(root: string, session: string, revision: number, refresh: boolean) {
   return runBundledCli(root, ['openviking', 'sync', '--session', session, '--actor', 'omp-main',
     '--expected-orchestration-revision', String(revision), ...(refresh ? ['--refresh'] : [])]);

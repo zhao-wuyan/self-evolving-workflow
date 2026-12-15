@@ -1000,7 +1000,87 @@ test('OMP workflow supports code graph queries, episodic memory writes and lint 
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'add', 'wiki write', '--kind', 'wiki']), /requires --kind episodic/);
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'add', 'mixed', '--kind', 'episodic', '--kind', 'wiki']), /requires --kind episodic/);
   await assert.rejects(runBundledWorkflow(f.root, ['kb', 'update', addedId, 'no kind']), /requires --kind episodic/);
-  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'propose', 'draft.json']), /publication requires explicit approval/);
+  await assert.rejects(runBundledWorkflow(f.root, ['kb', 'propose', 'draft.json', '--apply']), /interactive approval/);
+});
+
+test('OMP Wiki review stages project changes and applies only the exact preview confirmed by the main session', async t => {
+  const f = fixture('evolve-omp-wiki-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  const h = harness(f.root);
+  await h.event('session_start');
+  const kb = (...args) => h.call('workflow', { argv: ['kb', ...args] });
+  const entry = 'entries/omp-review';
+  const target = join(f.root, 'wiki', entry + '.md');
+  f.write('draft.json', JSON.stringify({ operation: 'create', entry, mode: 'reference', title: 'Review', body: 'Reviewed text' }));
+  const propose = ['propose', 'draft.json', '--evidence', 'fixture:omp-review'];
+  await assert.rejects(kb(...propose, '--scope', 'global'), /current project/);
+  await assert.rejects(kb('changes', '--global'), /current project/);
+  await assert.rejects(kb('changes', '--scope=global'), /current project/);
+  await assert.rejects(kb(...propose, '--wiki-root', '..'), /root is fixed/);
+  const staged = await kb(...propose);
+  assert.equal(staged.exit_code, 0, staged.stderr);
+  const { id } = JSON.parse(staged.stdout);
+  assert.deepEqual(JSON.parse((await kb('changes')).stdout).map(row => row.id), [id]);
+  const [preview] = JSON.parse((await kb('changes', id)).stdout);
+  assert.equal(preview.state, 'pending');
+  assert.equal(preview.before, null);
+  assert.match(preview.after, /Reviewed text/);
+  await assert.rejects(kb('apply', id), /interactive approval/);
+  h.ctx.hasUI = true;
+  h.ctx.agent.kind = 'sub';
+  assert.equal((await kb('apply', id)).status, 'deferred');
+  h.ctx.agent.kind = 'main';
+  await assert.rejects(kb('apply', id.slice(0, 12)), /exact Wiki change ID/);
+  await assert.rejects(kb('apply', '0'.repeat(64)), /not found/);
+  await assert.rejects(kb('apply', id, '--yes'), /exactly one/);
+  await assert.rejects(kb('apply', id, id), /exactly one/);
+  let approve = false;
+  h.ctx.ui = {
+    notify(text) { assert.ok(text.includes(preview.after)); },
+    async confirm(_title, message) {
+      assert.ok(message.includes(id));
+      assert.ok(message.includes(`create ${entry}`));
+      return approve;
+    },
+  };
+  assert.equal((await kb('apply', id)).status, 'cancelled');
+  assert.equal(existsSync(target), false);
+  approve = true;
+  const applied = await kb('apply', id);
+  assert.equal(applied.exit_code, 0, applied.stderr);
+  assert.equal(readFileSync(target, 'utf8'), preview.after);
+  assert.equal(JSON.parse(applied.stdout).id, id);
+  assert.deepEqual(await kb('apply', id), { status: 'applied', id });
+});
+
+test('OMP Wiki approval expires on session switch and rejects a changed baseline', async t => {
+  const f = fixture('evolve-omp-wiki-update-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  const h = harness(f.root);
+  await h.event('session_start');
+  const entry = 'entries/omp-update';
+  addWiki(f, entry, 'reference', 'Original text');
+  const target = join(f.root, 'wiki', entry + '.md');
+  const original = readFileSync(target, 'utf8');
+  f.write('update.json', JSON.stringify({ operation: 'update', entry, body: 'Proposed text' }));
+  const { id } = f.agent('kb', 'propose', 'update.json', '--evidence', 'fixture:omp-update');
+  const apply = () => h.call('workflow', { argv: ['kb', 'apply', id] });
+  h.ctx.hasUI = true;
+  h.ctx.ui = {
+    notify(text) { assert.ok(text.includes(original)); },
+    async confirm() { h.state.session = randomUUID(); await h.event('session_switch'); return true; },
+  };
+  await assert.rejects(apply(), /session or branch transition/);
+  assert.equal(readFileSync(target, 'utf8'), original);
+  h.ctx.ui.confirm = async () => {
+    f.write('other.json', JSON.stringify({ operation: 'update', entry, body: 'Concurrent edit' }));
+    f.agent('kb', 'apply', f.agent('kb', 'propose', 'other.json', '--evidence', 'fixture:concurrent').id);
+    return true;
+  };
+  const stale = await apply();
+  assert.equal(stale.isError, true);
+  assert.match(stale.details.stderr, /changed since review/);
+  assert.match(readFileSync(target, 'utf8'), /Concurrent edit/);
 });
 
 test('OMP before_agent_start injects routing guidance once and skips revive', async t => {
