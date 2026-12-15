@@ -1,0 +1,18 @@
+README.md
+  h_7f727d5a3fe0e5 12
+src/omp/cli-bridge.ts
+  h_7f727d5a3fe0e5 75
+test/omp-plugin.test.mjs
+  h_7f727d5a3fe0e5 380-383
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4cd6af06c8bf7a1ebe177a39987900eebdb72df4",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
