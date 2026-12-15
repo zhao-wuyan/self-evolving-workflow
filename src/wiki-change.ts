@@ -373,20 +373,20 @@ export function proposeWikiChange(wiki: WikiIndexTarget, value: unknown, evidenc
         ...(candidate ? { candidate: { closeout: candidate.closeout, id: candidate.id } } : {}),
         ...(decision ? { review: decision } : {}),
       };
-      return saveChange(wiki, db, change, before);
+      return saveChange(wiki, db, change, before, warnings);
     });
   } finally {
     db.close();
   }
 }
 
-function saveChange(wiki: WikiIndexTarget, db: DatabaseSync, change: Change, before: string | null) {
+function saveChange(wiki: WikiIndexTarget, db: DatabaseSync, change: Change, before: string | null, warnings?: string[]) {
   const payload = JSON.stringify(change);
   const id = hash(payload);
   const previous = db.prepare('SELECT * FROM wiki_changes WHERE id = ?').get(id);
   if (previous) {
     const existing = readChange(id, previous);
-    return preview(id, existing.change, existing.state, existing.appliedAt);
+    return preview(id, existing.change, existing.state, existing.appliedAt, warnings);
   }
   if (change.operation === 'create' && before !== null && before !== change.after) {
     throw new InputError(`Wiki entry already exists: ${change.entry}`);
@@ -394,7 +394,7 @@ function saveChange(wiki: WikiIndexTarget, db: DatabaseSync, change: Change, bef
   if (change.operation !== 'create' && before === change.after) throw new InputError('Wiki change has no effect');
   if (change.operation !== 'retire') assertUniqueContent(wiki, change.entry, change.after);
   db.prepare('INSERT INTO wiki_changes VALUES (?, ?, ?, ?, ?, NULL)').run(id, change.entry, payload, 'pending', new Date().toISOString());
-  return preview(id, change, 'pending');
+  return preview(id, change, 'pending', undefined, warnings);
 }
 
 export function proposeWikiSnapshot(wiki: WikiIndexTarget, input: { entry: string; content: string; approval: WikiApproval }, evidence: readonly string[]) {
