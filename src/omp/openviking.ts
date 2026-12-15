@@ -9,7 +9,7 @@ import { connectionConfig, projectFile, readPolicy, readProject, replaceJson } f
 import { experienceCommand } from '../openviking/experience.js';
 import { readExperienceProfile } from '../openviking/experience-candidates.js';
 import { gitText } from '../openviking/git.js';
-import { initializeProject } from '../openviking/lifecycle.js';
+import { initializeProject, inspectInitSkillRoots } from '../openviking/lifecycle.js';
 import { defaultEvolutionPolicyPath } from '../openviking/policy.js';
 import { previewSkillPublication, publishSkillPublication } from '../openviking/skill-publication.js';
 import type { AssetBinding } from '../openviking/types.js';
@@ -548,15 +548,16 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, 
     const leaf = ctx.sessionManager.getLeafId();
     const connection = connectionConfig();
     const roots = existing ? [] : trackedSkillRoots(root, base);
-    let selectedRoot: ProjectSkillRoot | undefined;
-    if (roots.length > 1) {
-      const selected = await selectRoot(ctx, roots);
-      if (!selected || selected === 'auto') return;
-      selectedRoot = selected;
+    let skillChoice: SelectedSkillTarget | undefined;
+    if (!existing) {
+      if (roots.length > 1 && inspectInitSkillRoots(root, base).length !== 1) {
+        const selected = await selectRoot(ctx, roots);
+        if (selected && selected !== 'auto') skillChoice = { dir: selected + '/', reused: true, target: undefined };
+      } else {
+        skillChoice = await chooseSkillTarget(root, base, ctx, roots.length > 1 ? roots : []);
+      }
     }
-    const skillChoice: SelectedSkillTarget | undefined = existing ? undefined : selectedRoot
-      ? { dir: selectedRoot + '/', reused: true, target: undefined }
-      : await chooseSkillTarget(root, base, ctx);
+    const selectedRoot = roots.length > 1 && skillChoice ? projectSkillRootOf(skillChoice.dir) : undefined;
     if (!existing && !skillChoice) {
       ctx.ui.notify('已取消，未初始化项目。', 'info');
       return;

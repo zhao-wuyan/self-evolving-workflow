@@ -371,6 +371,7 @@ export async function chooseSkillTarget(
   root: string,
   base: string | undefined,
   ctx: OmpCommandContext,
+  trackedRoots: readonly string[] = [],
 ): Promise<SelectedSkillTarget | undefined> {
   const existingRoots = base ? inspectInitSkillRoots(root, base) : [];
   if (existingRoots.length > 1) {
@@ -387,12 +388,15 @@ export async function chooseSkillTarget(
         .map(item => ({ label: `切换到 ${item.label}`, choice: item }));
       const picked = await ctx.ui.select(
         `检测到已有 Skills 目录 ${dir}，选择复用或切换安装目录`,
-        [reuseLabel, ...switchOptions.map(item => item.label)],
+        [reuseLabel, ...trackedRoots.filter(path => path !== existingRoots[0]).map(path => `仅管理 ${path}/（不迁移）`),
+          ...switchOptions.map(item => item.label)],
       );
       if (!picked) return undefined;
       if (picked === reuseLabel) {
         return { target: matched?.target, dir, agentsDir: matched?.agentsDir, reused: true };
       }
+      const scoped = trackedRoots.find(path => picked === `仅管理 ${path}/（不迁移）`);
+      if (scoped) return { target: undefined, dir: scoped + '/', reused: true };
       const switched = switchOptions.find(item => item.label === picked);
       if (!switched) throw new InputError('未知的 Skills 安装目录选项');
       return {
