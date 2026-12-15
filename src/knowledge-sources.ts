@@ -45,7 +45,7 @@ export interface KnowledgeSources {
 }
 export async function openKnowledgeSources(root: string, options: {
   session?: string; db?: string; namespace?: string; wikiRoot?: string; traceFile?: string;
-  memoryBackend?: 'local' | 'openviking'; includeMemory: boolean;
+  memoryBackend?: 'local' | 'openviking'; includeMemory: boolean; readOnly?: boolean;
 }): Promise<KnowledgeSources> {
   const frozen = process.env.EVOLVE_KNOWLEDGE_SNAPSHOT;
   if (frozen) return { wiki: new Wiki(frozen), repositoryId: JSON.parse(readFileSync(join(frozen, 'snapshot.json'), 'utf8')).repository_id,
@@ -57,7 +57,7 @@ export async function openKnowledgeSources(root: string, options: {
   const receipt = sidecar ? readRemoteReceipt(sidecar) : undefined;
   const local = (fallback?: string): KnowledgeSources => ({
     wiki: new Wiki(options.wikiRoot ?? root),
-    ...(options.includeMemory ? { memory: new MemoryStore(options.db ?? defaultMemoryDbPath(root), { namespace: options.namespace }) } : {}),
+    ...(options.includeMemory ? { memory: new MemoryStore(options.db ?? defaultMemoryDbPath(root), { namespace: options.namespace, readOnly: options.readOnly }) } : {}),
     backend: { configured: project?.enabled === false || !project ? 'local' : 'openviking', active: 'local', ...(fallback ? { fallback_reason: fallback } : {}) },
   });
   // 停用仍可验证固定版本的缓存，缺失项目描述则无法核对绑定。
@@ -94,7 +94,7 @@ export async function openKnowledgeSources(root: string, options: {
     const wikiRoot = join(cache, 'wiki');
     if (options.wikiRoot && resolve(options.wikiRoot) !== resolve(wikiRoot)) throw new InputError('OPENVIKING_WIKI_ROOT_PINNED');
     const backend: KnowledgeBackend = { configured: 'openviking', active: pinnedRelease && existsSync(cached) ? 'cache' : 'openviking' };
-    const openLocal = () => new MemoryStore(options.db ?? defaultMemoryDbPath(root), { namespace: options.namespace });
+    const openLocal = () => new MemoryStore(options.db ?? defaultMemoryDbPath(root), { namespace: options.namespace, readOnly: options.readOnly });
     let memory: MemoryReader | undefined;
     if (options.includeMemory) {
       memory = options.memoryBackend === 'local' ? openLocal() : new OpenVikingMemoryReader(root, client, project, release, manifest, Boolean(options.session || sidecar));

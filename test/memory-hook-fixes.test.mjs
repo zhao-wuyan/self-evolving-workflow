@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -75,7 +75,8 @@ if (config.traceTransactions) {
 `;
 
 async function fixture(t) {
-  const base = await mkdtemp(join(tmpdir(), 'memory-hook-fixes-'));
+  // worker 会规范化 root；测试闸门也使用真实路径，避免 macOS /var 软链绕过拦截。
+  const base = realpathSync(await mkdtemp(join(tmpdir(), 'memory-hook-fixes-')));
   const root = join(base, "workspace's files");
   const home = join(base, 'home');
   const gates = join(base, 'gates');

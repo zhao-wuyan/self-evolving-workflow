@@ -19,6 +19,22 @@ All notable changes to `self-evolving-workflow` are documented in this file.
 - OpenViking 远端 Memory 支持 `kb get --pick`、`q-N:idx` 和批量读取，文本输出继续保存远端读取证据。
 - 共用模型客户端接纳上游响应校验，正确报告截断、仅推理输出和服务端错误。
 - OMP 会话中的知识提炼与审阅可复用 `@memory` 角色及认证，使用无工具 SDK 会话；未配置独立 HTTP 模型时自动选择，候选审批流程保持。
+
+## [0.14.1] - 2026-12-14
+
+### 中文说明
+
+- **显式独立组件路由与安全加固（PR #20）**：新增 `src/component-routing.ts`、`evolve code roots` 及 `--component` / `--component-context` 选项，支持通过宿主 `.evolve/config.json` 中的环境名与宿主内文件 SHA-256 指纹显式路由到独立组件执行 `search`、`code` 与只读 `kb get/search/list`（禁止知识写入与存储路径覆盖）；加固 `needsWasmCodeGraph` 先解析组件路由再检查索引与加载 SDK（避免与宿主 `codegraphPath` 冲突），组件路由下自动关闭 `trackUsage` 防止生成 `.evolve/telemetry.db`，并将 `guard.path` 越界检查提前至存在性判断前、统一规范化 `code roots` 路径。
+- **上下文排序、情景记忆去重与过期排除（PR #16、PR #18、PR #19）**：`search --mode context` 保留适用层级与 `project` 优先，仅在同级内按中英文类别提示与查询词命中排序约束（PR #19）；情景记忆按 `(scope, recordKind, content)` 去重并前置到 `applyBoundedExploration` 之前，避免探索名额被重复条目占满后裁掉（PR #18）；默认检索与实体检索在分页和图谱扩展前排除到达 `validUntil` 的记录，保留 `list`/`get`/历史查询供审计（PR #16）。
+- **macOS 测试临时目录真实路径统一（PR #17）**：在 `test/integration.test.mjs` 与 `test/memory-hook-fixes.test.mjs` 中对 `mkdtemp` 返回路径执行 `realpath` / `realpathSync`，对齐测试夹具与 Worker 进程的真实路径。
+- **验证**：新增 `test/component-routing.test.mjs` 并扩充 `test/hindsight-memory-enhancements.test.mjs` 与 `test/unified-search.test.mjs`；`npm test`（含 `npm run build` 与全量 `test/*.test.mjs`）`263/263` 通过（0 失败 / 0 跳过）、`npm run test:ew-layout` `1/1` 通过、`node dist/workflow-cli.js skill validate --all` `32/32` 通过、`npm pack --dry-run` `637` 个文件（打包 `8.3 MB` / 解包 `19.5 MB`）。
+
+### English Summary
+
+- **Explicit Component Routing & Security Hardening (PR #20)**: Added `src/component-routing.ts`, `evolve code roots`, and `--component` / `--component-context` to explicitly route `search`, `code`, and read-only `kb get/search/list` queries to verified standalone components guarded by environment context and in-host file SHA-256 digests (blocking knowledge writes and storage overrides); updated `needsWasmCodeGraph` to resolve component routes before probing CodeGraph/loading SDKs (preventing host/component `codegraphPath` conflicts), disabled `trackUsage` on routed components to avoid creating `.evolve/telemetry.db`, moved `guard.path` containment checks ahead of existence checks, and canonicalized `code roots` paths.
+- **Context Constraint Ranking, Episodic Deduplication & Expiry Exclusion (PR #16, PR #18, PR #19)**: Ranked equal-specificity/scope context constraints by bilingual category hints and query term matches without filtering applicable obligations (PR #19); deduplicated context episodic hits by `(scope, recordKind, content)` before `applyBoundedExploration` so duplicates never steal the exploration slot (PR #18); excluded expired (`validUntil`) active records prior to pagination and graph expansion in default/entity search while preserving `list`/`get`/history audit queries (PR #16).
+- **Canonical Temp Test Paths for macOS (PR #17)**: Normalized `mkdtemp` roots with `realpath` / `realpathSync` in `test/integration.test.mjs` and `test/memory-hook-fixes.test.mjs` to match worker realpaths across macOS `/var` symlinks.
+- **Verification**: Added `test/component-routing.test.mjs` and expanded `test/hindsight-memory-enhancements.test.mjs` and `test/unified-search.test.mjs`; `npm test` (`npm run build` + `test/*.test.mjs`) passed `263/263` (0 failed, 0 skipped), `npm run test:ew-layout` passed `1/1`, `skill validate --all` passed `32/32`, and `npm pack --dry-run` produced `637` files (`8.3 MB` packed / `19.5 MB` unpacked).
 ## [0.14.0] - 2026-12-14
 
 ### 中文说明

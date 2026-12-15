@@ -54,6 +54,7 @@ export function knowledgeHelp(invocation: 'evolve' = 'evolve') {
                                            Extract review candidates (--project)
   kb candidates show|route|publish|dismiss|restore <id>
                                            Inspect, route, publish, dismiss or restore reviewed candidates
+  code roots                               List explicit component routes and evidence validity
   code backend                             Show the selected CodeGraph SDK and version
   code build|sync                          Build or update the project code graph
   code search <query>                      Find code symbols
@@ -73,6 +74,8 @@ export function knowledgeHelp(invocation: 'evolve' = 'evolve') {
 Options:
   --root <dir>          Project root (default current directory)
   --wiki-root <dir>     Override the project Wiki root (OpenViking pins the release Wiki)
+  --component <name>    Select a configured component for search/code/kb reads
+  --component-context <name>  Confirm the configured task environment (see code roots)
   --scope <scope>       project: project only; global: user knowledge only; local: both (default)
   --kind <kind>         episodic, reference or constraint
   --status <status>     active, deprecated, needs_review or all
@@ -163,6 +166,9 @@ Modes & Sources:
   --from kb,code|all      Select sources (default all; --from kb excludes code)
   --scope local|project|global  Search project + global (default local)
 
+  --component <name>    Route to a configured project (see code roots)
+  --component-context <name>  Confirm the configured environment
+
 Filtering & Budgets:
   --kind episodic|reference|constraint   Narrow knowledge kind
   --task <kind>           Applicable task kind (maps to episodic scene)
@@ -251,6 +257,8 @@ Key Options:
 
 export const knowledgeOptions = {
   root: { type: 'string' },
+  component: { type: 'string' },
+  'component-context': { type: 'string' },
   'wiki-root': { type: 'string' },
   db: { type: 'string' },
   namespace: { type: 'string' },

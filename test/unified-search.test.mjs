@@ -376,3 +376,50 @@ test('Chinese tokenizers filter question stop words and keep fallback for pure s
   assert.doesNotMatch(memFts, /"需要"|"注意"|"什么"/);
   assert.ok(buildFtsQuery('需要注意什么'));
 });
+
+
+test('context budget prioritizes matching constraints but retains nonmatching obligations', async t => {
+  const { wiki } = await fixture(t);
+  publish(wiki, 'a-general', 'constraint', 'Always preserve data integrity.');
+  publish(wiki, 'z-debug', 'constraint', 'Diagnostic logging must redact credentials.');
+  publish(wiki, 'zz-test', 'constraint', 'Run routing tests for navigation changes.');
+  const kb = new KnowledgeStore([{ scope: 'project', wiki }]);
+  const capped = await unifiedSearch({ kb }, 'Diagnostic logging', {
+    from: 'kb', mode: 'context', constraintLimit: 1,
+  });
+  assert.deepEqual(capped.constraints.map(hit => hit.id), ['entries/z-debug']);
+  assert.equal(capped.constraints_total, 3);
+  assert.deepEqual(capped.constraints_omitted.map(hit => hit.id), ['entries/a-general', 'entries/zz-test']);
+  const all = await unifiedSearch({ kb }, 'Diagnostic logging', { from: 'kb', mode: 'context' });
+  assert.equal(all.constraints.length, 3);
+  assert.equal(all.constraints[0].id, 'entries/z-debug');
+  const noMatch = await unifiedSearch({ kb }, 'unrelatedword', { from: 'kb', mode: 'context' });
+  assert.deepEqual(noMatch.constraints.map(hit => hit.id), ['entries/a-general', 'entries/z-debug', 'entries/zz-test']);
+});
+
+
+test('Chinese category hints prioritize applicable English constraints without filtering obligations', async t => {
+  const { wiki } = await fixture(t);
+  publish(wiki, 'a-general', 'constraint', 'Preserve compatibility.', { categories: ['coding'] });
+  publish(wiki, 'z-tests', 'constraint', 'Run WidgetTests after routing changes.', { categories: ['test'] });
+  publish(wiki, 'zz-hidden', 'constraint', 'Run hidden tests.', { categories: ['test'], scope: ['path:secret/**'] });
+  const kb = new KnowledgeStore([{ scope: 'project', wiki }]);
+  const result = await unifiedSearch({ kb }, '组件 单元测试', {
+    from: 'kb', mode: 'context', constraintLimit: 1,
+  });
+  assert.equal(result.constraints[0].id, 'entries/z-tests');
+  assert.deepEqual(result.constraints_omitted.map(hit => hit.id), ['entries/a-general']);
+  assert.equal(result.constraints_total, 2);
+});
+
+test('a category hint never displaces a more specific path constraint', async t => {
+  const { wiki } = await fixture(t);
+  publish(wiki, 'a-tests', 'constraint', 'Run the tests.', { categories: ['test'] });
+  publish(wiki, 'z-path', 'constraint', 'Preserve invariants.', { scope: ['path:src/**'] });
+  const kb = new KnowledgeStore([{ scope: 'project', wiki }]);
+  const result = await unifiedSearch({ kb }, 'tests', {
+    from: 'kb', mode: 'context', paths: ['src/widget.ts'], constraintLimit: 1,
+  });
+  assert.deepEqual(result.constraints.map(hit => hit.id), ['entries/z-path']);
+  assert.deepEqual(result.constraints_omitted.map(hit => hit.id), ['entries/a-tests']);
+});
