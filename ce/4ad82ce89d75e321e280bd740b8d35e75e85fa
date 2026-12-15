@@ -1,0 +1,58 @@
+.antigravity-plugin/plugin.json
+  h_7f727d5a3fe0e5 5
+.claude-plugin/marketplace.json
+  h_7f727d5a3fe0e5 13
+.claude-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.codex-plugin/plugin.json
+  h_7f727d5a3fe0e5 3
+.gitignore
+  h_7f727d5a3fe0e5 23-26
+CHANGELOG.md
+  h_7f727d5a3fe0e5 22-37
+README.md
+  h_7f727d5a3fe0e5 197-226
+package-lock.json
+  h_7f727d5a3fe0e5 3,9
+package.json
+  h_7f727d5a3fe0e5 3
+src/cli/options.ts
+  h_7f727d5a3fe0e5 57,77-78,169-171,260-261
+src/component-routing.ts
+  h_7f727d5a3fe0e5 1-71
+src/kb.ts
+  h_7f727d5a3fe0e5 833-836,838,850,859
+src/knowledge-cli.ts
+  h_7f727d5a3fe0e5 2,52,54-57,65,68-83,146,175
+src/knowledge-sources.ts
+  h_7f727d5a3fe0e5 65,77,117
+src/memory.ts
+  h_7f727d5a3fe0e5 1759,1767-1771,1912,2218-2219
+src/search.ts
+  h_7f727d5a3fe0e5 23,423-433,795-798,800-805,822-829,831,836
+src/wiki-change.ts
+  h_7f727d5a3fe0e5 376,383,389,397
+src/workflow-cli.ts
+  h_7f727d5a3fe0e5 64,71-86
+test/component-routing.test.mjs
+  h_7f727d5a3fe0e5 1-120
+test/hindsight-memory-enhancements.test.mjs
+  h_7f727d5a3fe0e5 34-71,345-361
+test/integration.test.mjs
+  h_7f727d5a3fe0e5 6,26,35,360-376
+test/memory-hook-fixes.test.mjs
+  h_7f727d5a3fe0e5 4,78-79
+test/unified-search.test.mjs
+  h_7f727d5a3fe0e5 379-425
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ce4ad82ce89d75e321e280bd740b8d35e75e85fa",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
