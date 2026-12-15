@@ -1,0 +1,14 @@
+src/wiki-change.ts
+  h_7f727d5a3fe0e5 376,383,389,397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f7dffcc604a31292e539700540c3cbf590af6151",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
