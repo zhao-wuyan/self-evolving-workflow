@@ -168,6 +168,7 @@ export function manageEvolutionPolicy(root: string, target?: EvolutionTarget, ap
 
   const base = workflowHead(root);
   const entry = workflowPath(target.entry);
+  if (project.skills_root && !entry.startsWith(project.skills_root + '/')) throw new InputError('OPENVIKING_POLICY_ENTRY_INVALID: outside ' + project.skills_root);
   const previous = current?.targets.find(item => item.entry === entry);
   const policy = validateEvolutionPolicy(root, {
     schema_version: 'evolve-openviking-policy/1.0',

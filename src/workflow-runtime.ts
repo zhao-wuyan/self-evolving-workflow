@@ -157,7 +157,7 @@ export class WorkflowStore {
     });
   }
 
-  private validateStep(step: WorkflowStep, commit?: string, preparing = false) {
+  private validateStep(step: WorkflowStep, binding?: Pick<AssetBinding, 'skill_commit' | 'skills_root'>, preparing = false) {
     workflowId(step.id, 'step ID');
     if (step.decision_ref) workflowId(step.decision_ref, 'decision ID');
     if (step.retry_max !== undefined && (!Number.isSafeInteger(step.retry_max) || step.retry_max < 1)) {
@@ -168,7 +168,7 @@ export class WorkflowStore {
       if (step.command) throw new InputError('Decision-only steps cannot bind a Skill command');
       return;
     }
-    if (!preparing) bindWorkflowSkill(this.root, step.command, commit);
+    if (!preparing) bindWorkflowSkill(this.root, step.command, binding?.skill_commit, binding?.skills_root);
     if (/^ew-odyssey-(security|defensive)$/.test(workflowName(step.command)) && step.args.includes('--fix')) {
       throw new InputError('This Odyssey mode uses a read-only audit');
     }
@@ -203,18 +203,23 @@ export class WorkflowStore {
     }
   }
 
-  bindAssets(id: string, binding: { release_id: string; manifest_sha256: string; skill_commit: string }, change: Mutation) {
+  bindAssets(id: string, binding: Pick<AssetBinding, 'release_id' | 'manifest_sha256' | 'skills_root'> & { skill_commit: string },
+    change: Mutation, refreshFrom?: string) {
     return this.mutate(id, 'session.bind-assets', change, binding, session => {
       const assets = session.openviking;
-      if (!assets || assets.release_id !== binding.release_id || assets.manifest_sha256 !== binding.manifest_sha256 ||
-          assets.phase === 'ready' && assets.skill_commit !== binding.skill_commit) throw new InputError('OPENVIKING_BINDING_MISMATCH');
-      for (const step of session.steps) this.validateStep(step, binding.skill_commit);
+      const expected = refreshFrom ?? binding.release_id;
+      if (!assets || assets.release_id !== expected || assets.manifest_sha256 !== expected || binding.manifest_sha256 !== binding.release_id ||
+          refreshFrom && (change.revision === undefined || assets.phase !== 'preparing' || assets.skill_commit || session.runs.length) ||
+          assets.phase === 'ready' && (assets.skill_commit !== binding.skill_commit || assets.skills_root !== binding.skills_root)) {
+        throw new InputError('OPENVIKING_BINDING_MISMATCH');
+      }
+      for (const step of session.steps) this.validateStep(step, binding);
       Object.assign(assets, binding, { phase: 'ready' });
       return { openviking: assets };
     });
   }
 
-  rebindPreparingAssets(projectId: string, fromReleaseId: string, toReleaseId: string): Array<{ session_id: string; orchestration_revision: number }> {
+  rebindPreparingAssets(projectId: string, fromReleaseId: string, toReleaseId: string, canRebind: (id: string) => boolean) {
     return transaction(this.db, () => {
       const rebound: Array<{ session_id: string; orchestration_revision: number }> = [];
       for (const row of this.db.prepare('SELECT body FROM sessions').all()) {
@@ -227,7 +232,7 @@ export class WorkflowStore {
           assets.phase !== 'preparing' ||
           assets.skill_commit ||
           assets.release_id !== fromReleaseId ||
-          session.runs.length > 0
+          session.runs.length > 0 || !canRebind(session.id)
         ) {
           continue;
         }
@@ -299,7 +304,7 @@ export class WorkflowStore {
       const current = session.steps.findIndex(item => item.id === step.id);
       if (action === 'insert') {
         if (current >= 0) throw new InputError('Step already exists: ' + step.id);
-        this.validateStep(step, session.openviking?.skill_commit);
+        this.validateStep(step, session.openviking);
         if (step.decision_ref && session.steps.some(item => item.decision_ref === step.decision_ref)) throw new InputError('Decision already exists');
         const index = after ? session.steps.findIndex(item => item.id === after) + 1 : session.steps.length;
         const firstPending = session.steps.findIndex(item => item.status === 'pending');
@@ -312,7 +317,7 @@ export class WorkflowStore {
         if (original.status !== 'pending') throw new InputError('Select a pending step');
         if (action === 'replace') {
           const replacement = { ...original, ...step, decision_ref: step.decision_ref ?? original.decision_ref };
-          this.validateStep(replacement, session.openviking?.skill_commit, preparing);
+          this.validateStep(replacement, session.openviking, preparing);
           if (replacement.decision_ref && session.steps.some(item => item.id !== step.id && item.decision_ref === replacement.decision_ref)) {
             throw new InputError('Decision already exists');
           }
@@ -370,7 +375,7 @@ export class WorkflowStore {
         throw new InputError('Retry limit exceeded for step: ' + step.id);
       }
       const command = workflowName(step.command);
-      const skill = bindWorkflowSkill(this.root, command, session.openviking?.skill_commit);
+      const skill = bindWorkflowSkill(this.root, command, session.openviking?.skill_commit, session.openviking?.skills_root);
       const missing = skill.gates.entry.filter(gate => !gates.includes(gate));
       if (missing.length) throw new InputError('Missing entry gates: ' + missing.join(', '));
       const args = step.args.map(arg => arg.replaceAll('{session}', session.id).replaceAll('{intent}', session.objective));
@@ -543,7 +548,8 @@ export class WorkflowStore {
         for (const item of reportMeta.next) {
           if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).command === 'string') {
             const cmd = (item as Record<string, string>).command;
-            try { bindWorkflowSkill(this.root, cmd, session.openviking?.skill_commit); } catch { errors.push('Invalid report.md next command: ' + cmd); }
+            try { bindWorkflowSkill(this.root, cmd, session.openviking?.skill_commit, session.openviking?.skills_root); }
+            catch { errors.push('Invalid report.md next command: ' + cmd); }
           }
         }
       }

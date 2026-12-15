@@ -492,7 +492,7 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, 
     const result = await (async () => {
       try {
         const requestedTarget = skillChoice?.reused ? undefined : skillChoice?.target;
-        return await initializeProject(root, policy, undefined, undefined, requestedTarget, progress.render);
+        return await initializeProject(root, policy, undefined, undefined, requestedTarget, undefined, progress.render);
       } finally { progress.clear(); }
     })();
     finishMigration?.();

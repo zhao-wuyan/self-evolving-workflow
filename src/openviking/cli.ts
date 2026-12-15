@@ -6,7 +6,7 @@ import { WorkflowStore, workflowId, type Mutation } from '../workflow-runtime.js
 import { installHosts, provisionProjectInstructions, type InstallHost } from '../workflow-install.js';
 import { initializeProject, prepareSession, finishSession, type OpenVikingSkillTarget } from './lifecycle.js';
 import { isUnavailable, OpenVikingClient } from './client.js';
-import { projectFile, readProject, replaceJson } from './config.js';
+import { parseSkillsRoot, projectFile, readProject, replaceJson } from './config.js';
 import { loadRelease, readProjectHead } from './assets.js';
 import { selectMemory } from './knowledge.js';
 import { manageEvolutionPolicy } from './policy.js';
@@ -14,11 +14,13 @@ import { previewSkillPublication, publishSkillPublication } from './skill-public
 import { previewWikiPublication, publishWikiPublication } from './wiki-publication.js';
 
 export const openVikingHelp = [
-  'evolve openviking init [--policy <file>] [--project-id <UUID>] [--host evolve|agy|omp|codex|claude|generic] [--instructions] [--root <project>]',
+  'evolve openviking init [--policy <file>] [--project-id <UUID>] [--host evolve|agy|omp|codex|claude|generic] [--skills-root <path>] [--instructions] [--root <project>]',
   'evolve openviking policy [--entry <skill> --runner <script> --scenarios <file> [--apply <preview-id>]]',
-  'evolve openviking config [--enabled true|false] [--failure-policy local|fail] [--root <project>]',
+  'evolve openviking config [--enabled true|false] [--failure-policy local|fail] [--skills-root <path>|auto] [--root <project>]',
+  'Use --skills-root .evolve/skills to manage only that directory. Preview and approve root migrations with skills preview/publish. Use auto to restore discovery.',
   'evolve openviking status [--root <project>]',
-  'evolve openviking sync --session <id> --actor <actor> --expected-orchestration-revision <n> [--request-id <id>]',
+  'evolve openviking sync --session <id> --actor <actor> --expected-orchestration-revision <n> [--refresh] [--request-id <id>]',
+  'sync --refresh retries an unbound preparing Session against the latest descendant release and current Git HEAD after Skill publication.',
   'evolve openviking finish --session <id> --actor <actor> --expected-orchestration-revision <n> [--candidate-commit <sha>] [--request-id <id>]',
   'evolve openviking abandon --session <id> --actor <actor> --expected-orchestration-revision <n> --confirm [--request-id <id>]',
   'abandon permanently skips this pending publication only. Local work and future sync settings are preserved. No remote writes.',
@@ -50,12 +52,16 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
   const string = { type: 'string' } as const;
   const { values, positionals: [action, ...args] } = parseArgs({ args: argv, allowPositionals: true, options: {
     root: string, policy: string, 'project-id': string, host: string, session: string, actor: string,
+    'skills-root': string, refresh: { type: 'boolean' },
     entry: string, runner: string, scenarios: string, apply: string, approval: string,
     'expected-orchestration-revision': string, 'request-id': string, 'candidate-commit': string,
     enabled: string, 'failure-policy': string, instructions: { type: 'boolean' }, force: { type: 'boolean' }, confirm: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
   } });
   if (!action || values.help) { process.stdout.write(openVikingHelp + '\n'); return; }
+  if (values.refresh && action !== 'sync' || values['skills-root'] !== undefined && action !== 'init' && action !== 'config') {
+    throw new InputError(openVikingHelp);
+  }
   if (action === 'abandon') {
     const allowed = ['root', 'session', 'actor', 'expected-orchestration-revision', 'request-id', 'confirm', 'json'];
     if (args.length || Object.keys(values).some(key => !allowed.includes(key))) throw new InputError(openVikingHelp);
@@ -84,7 +90,8 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
   if (action === 'init') {
     if (args.length) throw new InputError(openVikingHelp);
     const skillTarget = parseOpenVikingSkillTarget(values.host);
-    const result = await initializeProject(root, values.policy, values['project-id'], undefined, skillTarget);
+    const selected = values['skills-root'] === undefined ? undefined : parseSkillsRoot(values['skills-root']);
+    const result = await initializeProject(root, values.policy, values['project-id'], undefined, skillTarget, selected);
     const instructions = values.instructions
       ? provisionProjectInstructions(root, 'skills_root' in result ? result.skills_root : skillTarget ?? 'evolve')
       : undefined;
@@ -105,7 +112,12 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
         values['failure-policy'] !== undefined && !['local', 'fail'].includes(values['failure-policy'])) throw new InputError(openVikingHelp);
     const next = { ...project, ...(values.enabled === undefined ? {} : { enabled: values.enabled === 'true' }),
       ...(values['failure-policy'] === undefined ? {} : { failure_policy: values['failure-policy'] }) };
-    if (values.enabled !== undefined || values['failure-policy'] !== undefined) replaceJson(projectFile(root), readFileSync(projectFile(root)), next);
+    const selected = values['skills-root'];
+    if (selected === 'auto') delete next.skills_root;
+    else if (selected !== undefined) next.skills_root = parseSkillsRoot(selected);
+    if (values.enabled !== undefined || values['failure-policy'] !== undefined || selected !== undefined) {
+      replaceJson(projectFile(root), readFileSync(projectFile(root)), next);
+    }
     return print({ project: next, backend: next.enabled === false ? 'local' : 'openviking' });
   }
   if (action === 'status') {
@@ -136,7 +148,7 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
       if (store.status(id).openviking?.project_id !== project.project_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
       return print(store.recordAssetPublication(id, { state: 'abandoned' }, mutation));
     }
-    const result = action === 'sync' ? await prepareSession(root, store, id, mutation)
+    const result = action === 'sync' ? await prepareSession(root, store, id, mutation, values.refresh)
       : await finishSession(root, store, id, mutation, values['candidate-commit']);
     print(result);
   } catch (error) {
@@ -145,7 +157,7 @@ export async function runOpenVikingCli(argv: string[]): Promise<void> {
     const status = store.status(id);
     print({ session_id: id, status: status.status, orchestration_revision: status.revision, openviking: status.openviking,
       recovery: ['evolve', 'openviking', action, '--root', root, '--session', id, '--actor', mutation.actor,
-        '--expected-orchestration-revision', String(status.revision)] });
+        '--expected-orchestration-revision', String(status.revision), ...(values.refresh ? ['--refresh'] : [])] });
     throw error;
   } finally { store.close(); }
 }

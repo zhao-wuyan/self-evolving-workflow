@@ -12,7 +12,7 @@ import { WorkflowStore, workflowId, type Mutation } from '../workflow-runtime.js
 import { changed } from '../runtime/session-queries.js';
 import { bindWorkflowSkill, findProjectSkillAsset, isProjectSkillPath, projectSkillPackageKey, projectSkillRootOf, projectSkillRoots, workflowHead, workflowPath, type ProjectSkillRoot } from '../workflow-skills.js';
 import { Wiki, readWikiPages } from '../wiki.js';
-import { readPolicy, readProject, privateProjectUri, projectFile, replaceJson } from './config.js';
+import { readPolicy, readProject, privateProjectUri, projectFile, replaceJson, skillPathspecs } from './config.js';
 import { ensureDirectory, isMissing, OpenVikingClient, OpenVikingError } from './client.js';
 import { assetPath, downloadAsset, loadRelease, manifestBytes, publishRelease, readProjectHead, releaseIsAncestor, sha256, stableJson, type ProgressReporter } from './assets.js';
 import { acknowledgeKnowledge, cacheRelease, exportMemory, exportWiki, fileRecord, sourceWikiHashes, type WikiPublicationChanges, type MemorySelection } from './knowledge.js';
@@ -69,13 +69,13 @@ const targetToSkillRoot: Readonly<Record<OpenVikingSkillTarget, ProjectSkillRoot
   claude: '.claude/skills',
 };
 
-function recoverableInstalledSkills(root: string) {
+function recoverableInstalledSkills(root: string, selected?: ProjectSkillRoot) {
   const candidates = installStatus(root).targets.flatMap(target => target.skills.flatMap(skill => {
     if (skill.status !== 'up_to_date') return [];
     const abs = join(target.skills_dir, skill.name);
     if (lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
     const path = relative(root, abs).split('\\').join('/');
-    return isProjectSkillPath(path + '/') ? [path] : [];
+    return isProjectSkillPath(path + '/') && (!selected || path.startsWith(selected + '/')) ? [path] : [];
   }));
   if (!candidates.length) return [];
   const tracked = gitText(root, ['ls-files', '-z', '--', ...candidates.map(path => path + '/')]).split('\0').filter(Boolean);
@@ -137,10 +137,21 @@ function resolveInitSkillPlan(
   return { mode: 'install', host: target === 'generic' ? undefined : target, skillsRoot: targetToSkillRoot[target] };
 }
 
-export async function initializeProject(root: string, policyPath?: string, projectId?: string, agentsHost?: InstallHost, skillsHost?: OpenVikingSkillTarget, onProgress?: ProgressReporter) {
+function assertReleaseScope(project: OpenVikingProject, manifest: ProjectManifest) {
+  const selected = project.skills_root;
+  if (selected && manifest.files.some(file => isProjectSkillPath(file.path) && !file.path.startsWith(selected + '/'))) {
+    throw new InputError('OPENVIKING_SKILLS_ROOT_MISMATCH: ' + selected + ' (review the migration with evolve openviking skills preview)');
+  }
+}
+
+export async function initializeProject(root: string, policyPath?: string, projectId?: string, agentsHost?: InstallHost,
+  skillsHost?: OpenVikingSkillTarget, selectedRoot?: ProjectSkillRoot, onProgress?: ProgressReporter) {
   const client = new OpenVikingClient();
   const existing = readProject(root);
   if (existing) {
+    if (selectedRoot && selectedRoot !== existing.skills_root) {
+      throw new InputError('OPENVIKING_SKILLS_ROOT_MISMATCH: use evolve openviking config --skills-root ' + selectedRoot);
+    }
     if (policyPath !== undefined && workflowPath(policyPath) !== existing.evolution_policy) {
       throw new InputError('OPENVIKING_POLICY_BINDING_MISMATCH: use openviking policy to manage targets');
     }
@@ -149,6 +160,7 @@ export async function initializeProject(root: string, policyPath?: string, proje
     if (existsSync(join(folder, 'manifest.json')) && !existsSync(join(folder, 'published.json'))) {
       return locked(folder, async () => {
         const manifest: ProjectManifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8'));
+        assertReleaseScope(existing, manifest);
         const bytes = new Map(manifest.files.map(file => [file.path, readFileSync(join(folder, 'assets', file.path))]));
         onProgress?.({ phase: 'prepare', label: '恢复未完成的远端发布' });
         await ensureDirectory(client, existing.root_uri);
@@ -165,16 +177,19 @@ export async function initializeProject(root: string, policyPath?: string, proje
   }
   const base = workflowHead(root);
   // 上次安装留下的原版未跟踪包可纳入基线；已修改、已跟踪和未知文件仍受脏检查保护。
-  const recovered = recoverableInstalledSkills(root);
+  const recovered = recoverableInstalledSkills(root, selectedRoot);
   const recoveredAgents = recoverableInstalledAgents(root);
   assertManagedClean(root, [
-    ...projectSkillRoots.map(path => path + '/'),
+    ...skillPathspecs(selectedRoot),
     '.evolve/agents/',
     ...recovered.map(path => ':(exclude,literal)' + path + '/'),
     ...recoveredAgents.map(path => ':(exclude,literal)' + path),
   ]);
-  const existingRoots = workflowSkillRootsIn(root, base, recovered);
+  const existingRoots = selectedRoot ? [selectedRoot] : workflowSkillRootsIn(root, base, recovered);
   const skillPlan = resolveInitSkillPlan(existingRoots, skillsHost);
+  if (selectedRoot && skillPlan.mode === 'reuse' && !recovered.length && !gitText(root, ['ls-tree', base, '--', selectedRoot])) {
+    throw new InputError('OPENVIKING_SKILLS_EMPTY: install the selected plugin before initialization');
+  }
   const createPolicy = policyPath === undefined &&
     !lstatSync(join(root, defaultEvolutionPolicyPath), { throwIfNoEntry: false }) &&
     !gitText(root, ['ls-files', '--', defaultEvolutionPolicyPath]);
@@ -190,12 +205,12 @@ export async function initializeProject(root: string, policyPath?: string, proje
   const id = projectId ?? repositories[0] ?? randomUUID();
   const project: OpenVikingProject = { schema_version: 'evolve-openviking-project/1.0', project_id: id,
     account_id: health.account_id, user_id: health.user_id, root_uri: privateProjectUri(health.user_id, id),
-    evolution_policy: policyPath, enabled: true, failure_policy: 'local' };
+    evolution_policy: policyPath, ...(selectedRoot && { skills_root: selectedRoot }), enabled: true, failure_policy: 'local' };
   const folder = join(root, '.agent-memory', 'openviking', 'jobs', 'init-' + id);
   return locked(folder, async () => {
     const wiki = exportWiki(root);
     const memory = exportMemory(root);
-    if (JSON.stringify(recoverableInstalledSkills(root)) !== JSON.stringify(recovered)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
+    if (JSON.stringify(recoverableInstalledSkills(root, selectedRoot)) !== JSON.stringify(recovered)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
     if (JSON.stringify(recoverableInstalledAgents(root)) !== JSON.stringify(recoveredAgents)) throw new InputError('OPENVIKING_LOCAL_CHANGED');
     onProgress?.({ phase: 'prepare', label: '准备项目 Skills 与 Agent 定义' });
     const installed = skillPlan.mode === 'install'
@@ -337,14 +352,15 @@ async function checkLocalAssetBaseline(root: string, base: string, manifest: Pro
   client: OpenVikingClient, project: OpenVikingProject) {
   const local = new Map(skillAssets(root, base).files.map(file => [file.path, file]));
   const managed = manifest.files.filter(file => isProjectSkillPath(file.path));
-  let baseline = previous;
+  const inScope = (file: AssetFile) => !project.skills_root || file.path.startsWith(project.skills_root + '/');
+  let baseline = previous?.filter(inScope);
   if (baseline === undefined) {
     let ancestor = manifest;
     const seen = new Set<string>();
     const managedByPath = new Map(managed.map(file => [file.path, file]));
     const managedPackages = new Set(managed.flatMap(file => packageNameOf(file.path) ?? []));
     while (true) {
-      const files = ancestor.files.filter(file => isProjectSkillPath(file.path));
+      const files = ancestor.files.filter(file => isProjectSkillPath(file.path) && inScope(file));
       const byPath = new Map(files.map(file => [file.path, file]));
       const packages = new Set([...managed, ...files].flatMap(file => projectSkillPackageKey(file.path) ?? []));
       if ([...local.values()].every(file => {
@@ -379,27 +395,53 @@ async function checkLocalAssetBaseline(root: string, base: string, manifest: Pro
   return removed;
 }
 
-interface PrepareJob { base: string; release_id: string; initial_wiki: Record<string, string>; skill_commit?: string }
-export async function prepareSession(root: string, store: WorkflowStore, id: string, change: Mutation) {
+interface PrepareJob {
+  base: string; release_id: string; initial_wiki: Record<string, string>; skill_commit?: string;
+  refresh_from?: string;
+}
+export async function prepareSession(root: string, store: WorkflowStore, id: string, change: Mutation, refresh = false) {
   workflowId(id, 'Session ID');
   const project = readProject(root);
   if (!project) throw new InputError('OPENVIKING_PROJECT_REQUIRED');
   const session = store.status(id);
   const assets = session.openviking;
   if (!assets || assets.project_id !== project.project_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
-  if (assets.phase === 'ready') return store.bindAssets(id, { release_id: assets.release_id, manifest_sha256: assets.manifest_sha256, skill_commit: assets.skill_commit! }, change);
+  if (refresh) {
+    if (project.enabled === false) throw new InputError('OPENVIKING_DISABLED');
+    if (change.revision === undefined || session.status !== 'open' || assets.phase !== 'preparing' || assets.skill_commit || session.runs.length) {
+      throw new InputError('OPENVIKING_REFRESH_NOT_ALLOWED: only unbound preparing Sessions can refresh');
+    }
+  }
+  if (assets.phase === 'ready') return store.bindAssets(id, {
+    release_id: assets.release_id, manifest_sha256: assets.manifest_sha256, skill_commit: assets.skill_commit!,
+    ...(assets.skills_root && { skills_root: assets.skills_root }),
+  }, change);
   const folder = join(root, '.agent-memory', 'openviking', 'jobs', id);
   return locked(folder, async () => {
+    changed(id, change.revision, store.status(id).revision);
     const path = join(folder, 'prepare.json');
     const existed = existsSync(path);
     const job: PrepareJob = existed ? JSON.parse(readFileSync(path, 'utf8'))
       : { base: workflowHead(root), release_id: assets.release_id, initial_wiki: sourceWikiHashes(root) };
-    if (job.release_id !== assets.release_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
-    saveJob(path, job);
+    if ((job.refresh_from ?? job.release_id) !== assets.release_id) throw new InputError('OPENVIKING_BINDING_MISMATCH');
     const client = new OpenVikingClient();
-    await client.identity(project);
-    const manifest = await loadRelease(client, project, assets.release_id);
-    const cache = await cacheRelease(root, client, project, assets.release_id, manifest);
+    if (refresh) {
+      if (job.skill_commit) throw new InputError('OPENVIKING_REFRESH_NOT_ALLOWED: resume the prepared commit with sync');
+      const { head } = await readProjectHead(client, project);
+      job.base = workflowHead(root);
+      job.release_id = head.release_id;
+      job.refresh_from = assets.release_id;
+    } else {
+      if (!existed) saveJob(path, job);
+      await client.identity(project);
+    }
+    // 刷新只在最终绑定时切换会话版本。中断后按已验证的候选继续，不能改绑到另一条发布链。
+    if (job.refresh_from && !await releaseIsAncestor(client, project, job.refresh_from, job.release_id)) {
+      throw new InputError('OPENVIKING_RELEASE_DIVERGED');
+    }
+    const manifest = await loadRelease(client, project, job.release_id);
+    assertReleaseScope(project, manifest);
+    const cache = await cacheRelease(root, client, project, job.release_id, manifest);
     const managed = manifest.files.filter(file => isProjectSkillPath(file.path));
     const materializedPath = join(root, '.agent-memory', 'openviking', 'materialized.json');
     const previous: AssetFile[] | undefined = existsSync(materializedPath) ? JSON.parse(readFileSync(materializedPath, 'utf8')).files : undefined;
@@ -408,15 +450,19 @@ export async function prepareSession(root: string, store: WorkflowStore, id: str
     if (!job.skill_commit) {
       assertManagedClean(root);
       verifiedClean = true;
-      if (existed && workflowHead(root) !== job.base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
+      if ((existed || refresh) && workflowHead(root) !== job.base) throw new InputError('OPENVIKING_LOCAL_ADVANCED');
       const removed = await checkLocalAssetBaseline(root, job.base, manifest, previous, client, project);
-      job.skill_commit = createAssetCommit(root, job.base, managed, bytes, removed, 'chore: 同步 OpenViking 项目资产 ' + assets.release_id.slice(0, 12));
+      job.skill_commit = createAssetCommit(root, job.base, managed, bytes, removed, 'chore: 同步 OpenViking 项目资产 ' + job.release_id.slice(0, 12));
       saveJob(path, job);
     }
-    for (const step of session.steps) if (step.command) bindWorkflowSkill(root, step.command, job.skill_commit);
+    for (const step of session.steps) if (step.command) bindWorkflowSkill(root, step.command, job.skill_commit, project.skills_root);
+    changed(id, change.revision, store.status(id).revision);
     applyAssetCommit(root, job.base, job.skill_commit, { verifiedClean });
-    const bound = store.bindAssets(id, { release_id: assets.release_id, manifest_sha256: assets.manifest_sha256, skill_commit: job.skill_commit }, change);
-    saveJob(materializedPath, { release_id: assets.release_id, files: managed });
+    const bound = store.bindAssets(id, {
+      release_id: job.release_id, manifest_sha256: job.release_id, skill_commit: job.skill_commit,
+      ...(project.skills_root && { skills_root: project.skills_root }),
+    }, change, job.refresh_from);
+    saveJob(materializedPath, { release_id: job.release_id, files: managed });
     return bound;
   });
 }
@@ -449,6 +495,7 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
     const fence = { ...change, revision: started.orchestration_revision, requestId: undefined };
     try {
       if (project.enabled === false) return store.recordAssetPublication(id, { state: 'failed', error: 'OPENVIKING_DISABLED' }, fence);
+      if (assets.skills_root && assets.skills_root !== project.skills_root) throw new InputError('OPENVIKING_SKILLS_ROOT_MISMATCH: restore the Session Skill root ' + assets.skills_root);
       const path = join(folder, 'finish.json');
       const job: FinishJob = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {
         created_at: new Date().toISOString(), base_release: assets.release_id, base_commit: assets.skill_commit!, local_head: workflowHead(root), replay_ids: [],
@@ -467,6 +514,8 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
         }
       }
       const base = await loadRelease(client, project, job.base_release);
+      assertReleaseScope(project, base);
+      if (job.manifest) assertReleaseScope(project, job.manifest);
       const cache = await cacheRelease(root, client, project, job.base_release, base);
       const prepare: PrepareJob = JSON.parse(readFileSync(join(folder, 'prepare.json'), 'utf8'));
       const baseBytes = new Map<string, Buffer>();
@@ -474,7 +523,7 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
         ? await downloadAsset(client, project, file) : readFileSync(join(cache, 'assets', file.path)));
       const policyPath = project.evolution_policy;
       const policy = policyPath && readPolicy(root, policyPath);
-      const evolutionTargets = policy ? policy.targets : [];
+      const evolutionTargets = policy ? policy.targets.filter(target => !project.skills_root || target.entry.startsWith(project.skills_root + '/')) : [];
       const targetSignals = new Map<string, SkillSignal[]>();
       const policyInputs = new Map<string, string>();
       if (policyPath) {
@@ -496,6 +545,7 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
           if (!runs.length || signal.sources.some(source => !sources.has(source))) throw new InputError('OPENVIKING_SIGNAL_SOURCE_INVALID');
           for (const run of runs) {
             const entry = `${run.skillRef!.package_path}/${run.skillRef!.entry}`;
+            if (project.skills_root && !entry.startsWith(project.skills_root + '/')) continue;
             if (!evolutionTargets.some(target => target.entry === entry)) throw new InputError('OPENVIKING_EVOLUTION_TARGET_MISSING: ' + entry);
             targetSignals.set(entry, [...targetSignals.get(entry) ?? [], signal]);
           }
@@ -582,7 +632,9 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
         if (assets.publication?.state !== 'conflict' || !existsSync(join(folder, 'theirs.json'))) throw new InputError('OPENVIKING_RESOLUTION_NOT_EXPECTED');
         const commit = gitText(root, ['rev-parse', '--verify', '--end-of-options', candidateCommit + '^{commit}']);
         const changed = gitText(root, ['diff', '--no-renames', '--name-only', '-z', job.candidate_commit, commit, '--']).split('\0').filter(Boolean);
-        if (changed.some(path => !isProjectSkillPath(path))) throw new InputError('OPENVIKING_CANDIDATE_UNMANAGED_CHANGES');
+        if (changed.some(path => !isProjectSkillPath(path) || project.skills_root && !path.startsWith(project.skills_root + '/'))) {
+          throw new InputError('OPENVIKING_CANDIDATE_UNMANAGED_CHANGES');
+        }
         const theirs: ProjectManifest = JSON.parse(readFileSync(join(folder, 'theirs.json'), 'utf8'));
         // 保留原始 ours 和共同基线。只有完成三方合并后才能推进 parent。
         job.resolution = { release: sha256(manifestBytes(theirs)), commit };
@@ -622,6 +674,7 @@ export async function finishSession(root: string, store: WorkflowStore, id: stri
         }
         if (latest.head.release_id !== manifest.parent) {
           const theirs = await loadRelease(client, project, latest.head.release_id);
+          assertReleaseScope(project, theirs);
           const theirBytes = new Map<string, Buffer>();
           for (const file of theirs.files) theirBytes.set(file.path, await downloadAsset(client, project, file));
           // CAS 再次竞争时，前一次已合入的远端版本才是共同基线。
