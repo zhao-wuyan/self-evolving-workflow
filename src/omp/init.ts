@@ -35,11 +35,16 @@ import { manageSkillLinkHooks } from '../install/link-hooks.js';
 import { workflowHead, workflowPath } from '../workflow-skills.js';
 
 const commandName = 'evolve-init';
-const usage = `/${commandName} [update [宿主] [--force] | openviking [init|skills|finish|abandon|status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+const usage = `/${commandName} [update [宿主] [--force] | openviking [init|config|skills|sync|finish|abandon|status] | ignore [check|apply] | link [apply|status|remove] [宿主] | migrate [旧目录] | help]`;
+
+const skillRootChoice = { value: 'openviking config', label: 'OpenViking · 选择受管目录', description: '从 Git 已跟踪的 Skill 目录中选择，或恢复自动识别' };
+const recoveryChoice = { value: 'openviking sync', label: 'OpenViking · 恢复会话', description: '选择卡在准备阶段的会话并继续同步' };
 
 const topCompletions = [
   { value: 'update', label: 'update [宿主] [--force]', description: '预览并更新当前项目已安装的 Skills、Agents 与受管引导' },
-  { value: 'openviking', label: 'openviking [status]', description: '初始化或查看 OpenViking 项目资产同步' },
+  { value: 'openviking', label: 'OpenViking', description: '初始化或打开项目同步菜单' },
+  skillRootChoice,
+  recoveryChoice,
   { value: 'ignore', label: 'ignore [check|apply]', description: '检查或补齐仓库根 .gitignore 忽略规则' },
   { value: 'link', label: 'link [apply|status|remove] [宿主]', description: '建立、查看或移除本机宿主软链接与 .git/info/exclude' },
   { value: 'migrate', label: 'migrate [旧目录]', description: '预览并导入 Maestro Flow 旧版知识' },
@@ -47,7 +52,9 @@ const topCompletions = [
 ] as const;
 
 const openvikingCompletions = [
-  { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步（默认）' },
+  skillRootChoice,
+  recoveryChoice,
+  { value: 'openviking init', label: 'init [策略文件]', description: '初始化 OpenViking 项目资产同步' },
   { value: 'openviking skills', label: 'skills [--force]', description: '预览并同步本地 Skills 基线（目录迁移/升级）到远端 OpenViking' },
   { value: 'openviking finish', label: 'finish <Session ID>', description: '确认接手已完成 Session 的待发布任务' },
   { value: 'openviking abandon', label: 'abandon <Session ID>', description: '保留本地成果，确认放弃本次待发布任务' },
@@ -639,7 +646,7 @@ export function registerOmpInit(api: OmpExtensionApi, generation: () => number) 
             '',
             '  /evolve-init                                 纯本地一键初始化（安装、.gitignore、软链接、AGENTS.md）',
             '  /evolve-init update [宿主] [--force]          预览并更新当前项目已安装的 Skills 与 Agents',
-            '  /evolve-init openviking [init|skills|finish|abandon|status] 初始化、同步基线、接手或放弃发布、查看状态',
+            '  /evolve-init openviking                      初始化或打开同步菜单，选择受管目录、恢复会话、同步基线或查看状态',
             '  /evolve-init ignore [check|apply]            检查或补齐仓库根 .gitignore',
             '  /evolve-init link [apply|status|remove] [宿主] 管理本机宿主软链接与 .git/info/exclude',
             '  /evolve-init migrate [--knowhow-only] [目录]  预览并导入 Maestro Flow 旧知识',

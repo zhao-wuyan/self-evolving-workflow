@@ -38,6 +38,7 @@ function sessionSummary(root: string) {
       if (step.status === 'completed' || step.status === 'skipped') finished++;
     }
     lines.push(`${session.id}：${session.objective}（已处理 ${finished}/${session.steps.length} 步）`);
+    if (session.openviking?.phase === 'preparing') lines.push('  等待同步，在 /evolve-init 候选中选择「恢复会话」。');
     const run = session.runs.at(-1);
     if (run) lines.push(`  最近 Run：${run.task.command} · ${runStatuses[run.status] ?? run.status} · ${run.id}`);
   }
@@ -79,7 +80,8 @@ export function registerOmpStatus(api: OmpExtensionApi) {
         section('项目 Skill 安装', () => skillSummary(root)),
         section('OpenViking 项目配置（未联网检查）', () => {
           const project = readProject(root);
-          return !project ? '未配置，使用本地知识' : project.enabled === false ? '已配置，当前停用' : '已配置并启用';
+          if (!project) return '未配置，使用本地知识';
+          return `${project.enabled === false ? '已配置，当前停用' : '已配置并启用'}\n受管目录：${project.skills_root ?? '自动识别'}`;
         }),
         section('个人经验采集', () => {
           const profile = readExperienceProfile();

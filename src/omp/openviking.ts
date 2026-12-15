@@ -1,10 +1,11 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { InputError } from '../common.js';
 import { normalizeExistingPathForCompare } from '../install/link-git.js';
 import type { OmpCommandContext } from './contract.js';
 import { loadRelease, readProjectHead, type PublishProgress } from '../openviking/assets.js';
 import { isUnavailable, OpenVikingClient, OpenVikingError } from '../openviking/client.js';
-import { connectionConfig, readPolicy, readProject } from '../openviking/config.js';
+import { connectionConfig, projectFile, readPolicy, readProject, replaceJson } from '../openviking/config.js';
 import { experienceCommand } from '../openviking/experience.js';
 import { readExperienceProfile } from '../openviking/experience-candidates.js';
 import { gitText } from '../openviking/git.js';
@@ -13,15 +14,18 @@ import { defaultEvolutionPolicyPath } from '../openviking/policy.js';
 import { previewSkillPublication, publishSkillPublication } from '../openviking/skill-publication.js';
 import type { AssetBinding } from '../openviking/types.js';
 import { readEvolveSessions, workflowId } from '../workflow-runtime.js';
-import { runBundledOpenVikingPublication } from './cli-bridge.js';
+import { runBundledOpenVikingPublication, runBundledOpenVikingSync } from './cli-bridge.js';
 import {
-  chooseSkillTarget, migrateSkillDirectory, planSkillDirectoryMigration, runLocalInitPostSteps, skillDirectoryMigrationPreviewLines,
+  chooseSkillTarget, migrateSkillDirectory, planSkillDirectoryMigration, runLocalInitPostSteps, skillDirectoryMigrationPreviewLines, type SelectedSkillTarget,
 } from './init.js';
-import { workflowHead, workflowPath } from '../workflow-skills.js';
+import { projectSkillRootOf, projectSkillRoots, workflowHead, workflowPath, type ProjectSkillRoot } from '../workflow-skills.js';
 
 const commandName = 'evolve-init openviking';
 const progressKey = 'evolve-openviking';
-const usage = `/${commandName} [init [策略文件] | skills [--force] | finish <Session ID> | abandon <Session ID> | status | help]`;
+const menuActions: Record<string, string> = {
+  选择受管目录: 'config', 恢复会话: 'sync', '同步 Skill 基线': 'skills', 查看状态: 'status', 继续初始化: 'init',
+};
+const usage = `/${commandName} [init [策略文件] | config | skills [--force] | sync | finish <Session ID> | abandon <Session ID> | status | help]`;
 
 const phaseOrder: Record<PublishProgress['phase'], [number, number]> = {
   prepare: [1, 6],
@@ -35,7 +39,10 @@ const phaseOrder: Record<PublishProgress['phase'], [number, number]> = {
 const initializationHints: Readonly<Record<string, string>> = {
   OPENVIKING_STAGED_CHANGES: '仓库中有已暂存、尚未提交的改动。为保护你的暂存内容，初始化已停止。\n请在 Git 面板查看“已暂存的更改”，确认后提交，或只取消暂存（保留文件内容），再重新初始化。\n也可运行 git diff --cached --name-status 查看文件列表；检查范围是整个仓库，不仅是 Skills。',
   OPENVIKING_MANAGED_DIRTY: 'Skills 目录中有未提交的修改，或有无法安全接管的文件。为避免覆盖本地内容，初始化已停止。\n请运行 git status --short 查看改动，确认需要保留的内容并提交后再试；不要直接丢弃文件。',
-  OPENVIKING_MULTIPLE_SKILL_ROOTS: '仓库中存在多套受管工作流 Skill 目录（例如同时安装了多宿主插件或混用 .agents/skills 与 .omp/skills）。为避免重复上传与优先级遮蔽，初始化已停止。\n请先在仓库中仅保留唯一一套工作流 Skill 目录（推荐 .evolve/skills/），提交变更后再重新初始化。',
+  OPENVIKING_MULTIPLE_SKILL_ROOTS: '检测到多个 Skill 目录。请在 /evolve-init 候选中选择「选择受管目录」，其他目录可以保留。',
+  OPENVIKING_SKILLS_ROOT_MISMATCH: '本地受管目录与远端不一致。请在 OpenViking 菜单中选择「同步 Skill 基线」并核对目录迁移。',
+  OPENVIKING_REFRESH_NOT_ALLOWED: '会话准备状态已变化，请重新选择要恢复的会话。',
+  REVISION_CONFLICT: '会话在选择期间发生变化，请重新选择。',
   OPENVIKING_CONFIG_INVALID: 'OpenViking 连接配置缺失或无效。\n请检查 ~/.openviking/ovcli.conf 中的服务地址和 API key；如设置了 EVOLVE_OPENVIKING_CONFIG，请检查它指向的配置文件。不要把 API key 发到聊天中。',
   OPENVIKING_CONFIG_PATH: 'OpenViking 配置文件路径无效。\n请将 EVOLVE_OPENVIKING_CONFIG 设置为配置文件的绝对路径后再试。',
   OPENVIKING_POLICY_NOT_COMMITTED: '演进策略或它引用的回放文件尚未提交，无法建立可复现的初始化基线。\n请检查下方诊断信息中的文件，确认内容并提交后再试。',
@@ -108,7 +115,9 @@ function helpText() {
     `用法：${usage}`,
     '',
     '常用入口：',
-    `  /${commandName}                  初始化项目资产同步（首次缺失则创建空策略 ${defaultEvolutionPolicyPath}），并可选顺手开启个人经验采集`,
+    `  /${commandName}                  打开同步菜单，未初始化时引导配置（默认策略 ${defaultEvolutionPolicyPath}）`,
+    `  /${commandName} config           选择受管目录或恢复自动识别`,
+    `  /${commandName} sync             选择并恢复准备中的会话`,
     `  /${commandName} init [策略]      指定已有演进策略文件进行初始化`,
     `  /${commandName} skills [--force] 预览并将本地已提交的 Skills 基线（目录迁移/随包升级）同步到远端`,
     `  /${commandName} finish <Session ID> 在主会话确认接手已完成 Session 的待发布任务`,
@@ -178,6 +187,7 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
           `项目目录：${root}`,
           `项目 ID：${project.project_id}`,
           '同步状态：已停用（当前使用本地知识）',
+          `受管目录：${project.skills_root ?? '自动识别'}`,
           `演进策略：${policyLine}`,
         ],
       },
@@ -214,6 +224,7 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
         items: [
           `项目 ID：${project.project_id}`,
           `远端版本：${head.release_id.slice(0, 12)}（共 ${manifest.files.length} 个资产文件 · ${manifest.wiki.length} 条 Wiki · ${manifest.memory.length} 条共享记忆）`,
+          `受管目录：${project.skills_root ?? '自动识别'}`,
           `演进策略：${policyLine}`,
           `故障策略：${project.failure_policy === 'fail' ? 'fail（离线报错）' : 'local（离线回退本地）'}`,
         ],
@@ -238,6 +249,7 @@ async function handleStatus(root: string, ctx: OmpCommandContext) {
         title: '项目资产同步',
         items: [
           `项目 ID：${project.project_id}`,
+          `受管目录：${project.skills_root ?? '自动识别'}`,
           `演进策略：${policyLine}`,
         ],
       },
@@ -332,7 +344,7 @@ async function handleSyncSkills(root: string, force: boolean, ctx: OmpCommandCon
   ];
   if (result.rebound_preparing_sessions?.length) {
     const recovered = result.rebound_preparing_sessions.map(item => `${item.session_id}（revision=${item.orchestration_revision}）`).join('、');
-    lines.push(`• 会话恢复：已自动重绑待准备会话 ${recovered}，可直接运行 evolve openviking sync 继续。`);
+    lines.push(`• 已重绑 ${recovered}，请在 /evolve-init 候选中选择「恢复会话」。`);
   }
   ctx.ui.notify(lines.join('\n'), 'info');
 }
@@ -401,16 +413,108 @@ async function handlePublication(root: string, action: 'finish' | 'abandon', id:
   }
 }
 
+function trackedSkillRoots(root: string, head: string) {
+  const paths = gitText(root, ['ls-tree', '-r', '--name-only', '-z', head, '--', ...projectSkillRoots]);
+  const found = new Set(paths.split('\0').map(projectSkillRootOf));
+  return projectSkillRoots.filter(path => found.has(path));
+}
+
+function menuGuard(root: string, ctx: OmpCommandContext, generation: () => number) {
+  const epoch = generation();
+  const session = ctx.sessionManager.getSessionId();
+  const leaf = ctx.sessionManager.getLeafId();
+  const profile = JSON.stringify(readProject(root));
+  return () => {
+    if (generation() !== epoch || !ctx.hasUI || ctx.agent?.kind !== 'main' || ctx.sessionManager.getSessionId() !== session ||
+        ctx.sessionManager.getLeafId() !== leaf || realpathSync(ctx.cwd) !== root || JSON.stringify(readProject(root)) !== profile) {
+      throw new InputError('会话或项目已变更，请重新选择。');
+    }
+  };
+}
+
+async function selectRoot(ctx: OmpCommandContext, roots: ProjectSkillRoot[], current?: ProjectSkillRoot, allowAuto = false) {
+  if (!ctx.ui.select) throw new InputError('当前 OMP 不支持交互选择。');
+  const options: Array<ProjectSkillRoot | 'auto'> = [...roots];
+  if (allowAuto) options.push('auto');
+  const labels = options.map(path => (path === 'auto' ? '自动识别' : path) + (allowAuto && path === (current ?? 'auto') ? '（当前）' : ''));
+  const picked = await ctx.ui.select('选择 OpenViking 受管目录（其他目录保留在本地）', labels);
+  return picked === undefined ? undefined : options[labels.indexOf(picked)];
+}
+
+async function configureRoot(root: string, ctx: OmpCommandContext, generation: () => number) {
+  const project = readProject(root);
+  if (!project) throw new InputError('项目尚未初始化。请在 /evolve-init 候选中选择 OpenViking。');
+  const guard = menuGuard(root, ctx, generation);
+  const file = projectFile(root);
+  const previous = readFileSync(file);
+  const head = workflowHead(root);
+  const roots = trackedSkillRoots(root, head);
+  if (!roots.length && !project.skills_root) throw new InputError('Git 中还没有 Skill 目录，请先提交需要同步的 Skills。');
+  const choice = await selectRoot(ctx, roots, project.skills_root, true);
+  if (!choice) return;
+  if (choice === (project.skills_root ?? 'auto')) return ctx.ui.notify('受管目录未变。', 'info');
+  guard();
+  if (workflowHead(root) !== head) throw new InputError('Git 提交已变化，请重新选择目录。');
+  if (choice === 'auto') delete project.skills_root;
+  else project.skills_root = choice;
+  replaceJson(file, previous, project);
+  ctx.ui.notify(`受管目录已设为 ${project.skills_root ?? '自动识别'}。仅更新项目配置，未移动文件或发布。`, 'info');
+}
+
+async function recoverSession(root: string, ctx: OmpCommandContext, generation: () => number) {
+  const project = readProject(root);
+  if (!project || project.enabled === false) throw new InputError('当前项目未启用 OpenViking。');
+  if (!ctx.ui.select) throw new InputError('当前 OMP 不支持交互选择。');
+  const sessions = readEvolveSessions(root).filter(s => s.status === 'open' && s.openviking?.project_id === project.project_id &&
+    s.openviking.phase === 'preparing' && !s.openviking.skill_commit && !s.runs.length);
+  if (!sessions.length) return ctx.ui.notify('当前项目没有等待恢复的会话。', 'info');
+  const guard = menuGuard(root, ctx, generation);
+  const labels = sessions.map(s => `${s.id} · ${s.objective.split(/\r?\n/)[0].slice(0, 64)}`);
+  const picked = await ctx.ui.select('恢复哪个会话？', labels);
+  if (!picked) return;
+  const session = sessions[labels.indexOf(picked)];
+  if (!session) throw new InputError('未知的会话选项。');
+  const id = workflowId(session.id, 'Session ID');
+  const path = join(root, '.agent-memory', 'openviking', 'jobs', id, 'prepare.json');
+  const refresh = !existsSync(path) || !JSON.parse(readFileSync(path, 'utf8')).skill_commit;
+  const head = workflowHead(root);
+  const connection = connectionConfig();
+  const action = refresh ? '从最新远端版本重新准备' : '继续应用已准备的提交';
+  if (!await ctx.ui.confirm(`恢复会话 ${id}？`, `${action}，可能更新本地 Git 和受管目录。不会发布。\n${root}\n${connection.url}`)) return;
+  guard();
+  const current = connectionConfig();
+  if (workflowHead(root) !== head || connection.url !== current.url || connection.api_key !== current.api_key) {
+    throw new InputError('Git 提交或连接已变更，请重新选择。');
+  }
+  ctx.ui.setWorkingMessage?.('正在恢复会话 ' + id);
+  try {
+    const result = await runBundledOpenVikingSync(root, id, session.revision, refresh);
+    if (result.exit_code !== 0) throw new InputError(result.stderr.trim() || '会话同步失败。');
+    const { openviking } = JSON.parse(result.stdout) as { openviking: AssetBinding };
+    ctx.ui.notify(`会话 ${id} 已就绪，版本 ${openviking.release_id.slice(0, 12)}。`, 'info');
+  } finally { ctx.ui.setWorkingMessage?.(); }
+}
+
 export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, generation: () => number): Promise<void> {
   if (ctx.agent && ctx.agent.kind !== 'main') return;
   if (!ctx.hasUI) throw new InputError('请在交互式 OMP 中运行此命令，或使用 evolve openviking CLI');
   try {
-    const input = args.trim();
+    let input = args.trim();
     if (input === 'help' || input === '--help' || input === '-h') {
       ctx.ui.notify(helpText(), 'info');
       return;
     }
     const root = realpathSync(ctx.cwd);
+    if (!input && ctx.ui.select && readProject(root)) {
+      const guard = menuGuard(root, ctx, generation);
+      const picked = await ctx.ui.select('OpenViking', Object.keys(menuActions));
+      if (!picked) return;
+      guard();
+      input = menuActions[picked];
+      if (!input) throw new InputError(usage);
+    }
+    if (input === 'config') return await configureRoot(root, ctx, generation);
+    if (input === 'sync') return await recoverSession(root, ctx, generation);
     if (input === 'status') {
       await handleStatus(root, ctx);
       return;
@@ -418,7 +522,11 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, 
     if (input === 'skills' || input.startsWith('skills ')) {
       const rest = input.slice('skills'.length).trim();
       if (rest && rest !== '--force' && rest !== '-f') throw new InputError(usage);
-      await handleSyncSkills(root, Boolean(rest), ctx);
+      try { await handleSyncSkills(root, Boolean(rest), ctx); }
+      catch (error) {
+        if (!(error instanceof InputError) || !error.message.startsWith('OPENVIKING_MULTIPLE_SKILL_ROOTS:') || !ctx.ui.select) throw error;
+        await configureRoot(root, ctx, generation);
+      }
       return;
     }
     const publication = /^(finish|abandon)\s+(\S+)$/.exec(input);
@@ -439,7 +547,16 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, 
     const session = ctx.sessionManager.getSessionId();
     const leaf = ctx.sessionManager.getLeafId();
     const connection = connectionConfig();
-    const skillChoice = existing ? undefined : await chooseSkillTarget(root, base, ctx);
+    const roots = existing ? [] : trackedSkillRoots(root, base);
+    let selectedRoot: ProjectSkillRoot | undefined;
+    if (roots.length > 1) {
+      const selected = await selectRoot(ctx, roots);
+      if (!selected || selected === 'auto') return;
+      selectedRoot = selected;
+    }
+    const skillChoice: SelectedSkillTarget | undefined = existing ? undefined : selectedRoot
+      ? { dir: selectedRoot + '/', reused: true, target: undefined }
+      : await chooseSkillTarget(root, base, ctx);
     if (!existing && !skillChoice) {
       ctx.ui.notify('已取消，未初始化项目。', 'info');
       return;
@@ -492,7 +609,7 @@ export async function handleOmpOpenViking(args: string, ctx: OmpCommandContext, 
     const result = await (async () => {
       try {
         const requestedTarget = skillChoice?.reused ? undefined : skillChoice?.target;
-        return await initializeProject(root, policy, undefined, undefined, requestedTarget, undefined, progress.render);
+        return await initializeProject(root, policy, undefined, undefined, requestedTarget, selectedRoot, progress.render);
       } finally { progress.clear(); }
     })();
     finishMigration?.();

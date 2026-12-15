@@ -100,6 +100,11 @@ export async function runBundledWorkflow(root: string, argv: unknown, signal?: A
 }
 
 // 仅供已确认的交互命令调用，不扩大模型可传入的 argv 范围。
+export function runBundledOpenVikingSync(root: string, session: string, revision: number, refresh: boolean) {
+  return runBundledCli(root, ['openviking', 'sync', '--session', session, '--actor', 'omp-main',
+    '--expected-orchestration-revision', String(revision), ...(refresh ? ['--refresh'] : [])]);
+}
+
 export function runBundledOpenVikingPublication(root: string, action: 'finish' | 'abandon', session: string, revision: number) {
   return runBundledCli(root, ['openviking', action, '--session', session, '--actor', 'omp-main',
     '--expected-orchestration-revision', String(revision), ...(action === 'abandon' ? ['--confirm'] : [])]);

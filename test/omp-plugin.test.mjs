@@ -509,6 +509,83 @@ test('OMP experience batches only selected candidates and requires one interacti
   assert.deepEqual((await server.inspect()).files, files);
 });
 
+test('OMP OpenViking candidates select tracked roots without moving Skills, publishing or saving stale choices', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  const { handler, getArgumentCompletions: complete } = h.commands['evolve-init'];
+  const config = complete('').find(item => item.label.includes('选择受管目录'));
+  assert.equal(complete('openviking c')[0].value, config.value);
+  const file = join(f.root, '.evolve/openviking.json');
+  const profile = () => JSON.parse(readFileSync(file, 'utf8'));
+  f.write('.evolve/skills/sample/SKILL.md', 'managed');
+  f.write('.agents/skills/gitnexus-demo/SKILL.md', 'third party');
+  f.git('add', '-f', '.agents/skills', '.evolve/skills');
+  f.git('commit', '-qm', '测试: 共存的 Skill 目录');
+  const head = f.git('rev-parse', 'HEAD');
+  let choice;
+  let output;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message) { output = message; },
+    async select(title, options) {
+      if (title === 'OpenViking') return options.find(item => item.includes('选择受管目录'));
+      assert.match(title, /受管目录/);
+      assert.ok(options.some(value => value.startsWith('.agents/skills')));
+      assert.ok(!options.some(value => value.startsWith('.claude/skills')));
+      return choice?.(options);
+    },
+  } });
+  await handler(config.value, ctx);
+  assert.equal(profile().skills_root, undefined);
+  choice = options => options.find(value => value.startsWith('.evolve/skills'));
+  await handler('openviking', ctx);
+  assert.equal(profile().skills_root, '.evolve/skills');
+  await h.commands['evolve-status'].handler('', ctx);
+  assert.match(output, /受管目录：\.evolve\/skills/);
+  choice = options => { h.state.session = randomUUID(); return options.at(-1); };
+  await handler(config.value, ctx);
+  assert.match(output, /已变更/);
+  assert.equal(profile().skills_root, '.evolve/skills');
+  choice = options => options.find(value => value.startsWith('自动识别'));
+  await handler(config.value, ctx);
+  assert.equal(profile().skills_root, undefined);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(f.root, '.agents/skills/gitnexus-demo/SKILL.md'), 'utf8'), 'third party');
+  assert.equal((await server.inspect()).calls.length, 0);
+});
+
+test('OMP OpenViking recovery menu refreshes the selected preparing Session only after confirmation', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server);
+  const base = await seed(f);
+  const h = harness(f.root);
+  f.dispose(() => closeHarnesses(f.root));
+  const { handler, getArgumentCompletions: complete } = h.commands['evolve-init'];
+  const sync = complete('').find(item => item.label.includes('恢复会话')).value;
+  f.write(f.entry, readFileSync(join(f.root, f.entry), 'utf8') + '\nLocal change.\n');
+  f.git('add', f.entry); f.git('commit', '-qm', '测试: 待发布技能');
+  const id = 'recover-from-menu';
+  assert.throws(() => f.open(id, 'sample'), /LOCAL_ASSET_CONFLICT/);
+  const next = releaseFromProject(f, base.head.release_id);
+  const { raw } = await readProjectHead(f.client, f.project);
+  const head = await publishRelease(f.client, f.project, next.manifest, next.bytes, raw);
+  let approve = false;
+  let output;
+  const ctx = Object.assign(h.ctx, { hasUI: true, ui: {
+    notify(message) { output = message; },
+    async select(title, options) { assert.match(title, /会话/); return options.find(item => item.includes(id)); },
+    async confirm(title) { assert.ok(title.includes(id)); return approve; },
+  } });
+  await handler(sync, ctx);
+  assert.equal(f.status(id).openviking.release_id, base.head.release_id);
+  approve = true;
+  await handler(sync, ctx);
+  assert.match(output, /已就绪/);
+  assert.equal(f.status(id).openviking.release_id, head.release_id);
+  await handler(sync, ctx);
+  assert.match(output, /没有等待恢复的会话/);
+});
 test('OMP OpenViking initialization failures explain recovery without altering user changes', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { profile: false, minimalSkills: true });
