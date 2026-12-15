@@ -49,6 +49,7 @@ test('a preparing remote Session can repair its pending Skill through the fenced
   assert.throws(() => f.open('repair-chain', 'missing-skill'), /Workflow package is unavailable/);
   const pending = f.status('repair-chain');
   assert.equal(pending.openviking.phase, 'preparing');
+  assert.throws(() => f.evolve('openviking', 'sync', '--refresh', ...f.fence('repair-chain')), /REFRESH_NOT_ALLOWED/);
   assert.throws(() => f.open('blocked-by-unrepaired-chain', 'sample'), error => {
     const message = String(error.stderr);
     assert.match(message, /OPENVIKING_ACTIVE_SESSION: repair-chain .*open, preparing/);
@@ -92,6 +93,11 @@ test('init reuses a single existing managed Skill root, rejects multiple roots, 
   multiFixture.git('add', '.agents', '.codex', '.claude', 'AGENTS.md', 'CLAUDE.md');
   multiFixture.git('commit', '-qm', '测试: 提交多宿主插件');
   await assert.rejects(initializeProject(multiFixture.root, undefined, multiFixture.project.project_id), /MULTIPLE_SKILL_ROOTS/);
+  const selected = '.agents/plugins/self-evolving-workflow/skills';
+  const scoped = multiFixture.evolve('openviking', 'init', '--project-id', multiFixture.project.project_id, '--skills-root', selected);
+  const scopedRelease = await loadRelease(multiFixture.client, multiFixture.project, scoped.head.release_id);
+  assert.ok(scopedRelease.files.some(file => file.path === selected + '/ew-orchestrate/SKILL.md'));
+  assert.ok(scopedRelease.files.every(file => file.path.startsWith(selected + '/')));
 
   // 3. 已有 .omp/skills 时默认自动复用，传不同 --host 时报错拦截。
   const reuseFixture = projectFixture(t, server, { profile: false });

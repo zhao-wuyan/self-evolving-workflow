@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { InputError, removeTempPath, renameWithRetry, requireText } from '../common.js';
 import { isRepositoryId } from '../wiki-entry.js';
-import { isProjectSkillEntry, workflowPath, workflowRecord } from '../workflow-skills.js';
+import { isProjectSkillEntry, projectSkillRoots, workflowPath, workflowRecord, type ProjectSkillRoot } from '../workflow-skills.js';
 import type { EvolutionPolicy, OpenVikingProject } from './types.js';
 
 export function connectionConfig(): { url: string; api_key: string } {
@@ -29,6 +29,16 @@ export function privateProjectUri(user: string, project: string) {
   if (!/^[a-zA-Z0-9_-]+$/.test(user) || !isRepositoryId(project)) throw new InputError('OPENVIKING_IDENTITY_INVALID');
   return `viking://user/${user}/resources/evolve/projects/${project}`;
 }
+export function parseSkillsRoot(value: unknown): ProjectSkillRoot {
+  const selected = projectSkillRoots.find(path => path === value);
+  if (!selected) throw new InputError('OPENVIKING_INVALID_SKILLS_ROOT: ' + projectSkillRoots.join(', '));
+  return selected;
+}
+
+export function skillPathspecs(selected?: ProjectSkillRoot) {
+  return selected ? [selected + '/'] : projectSkillRoots.map(path => path + '/');
+}
+
 export function validateProject(value: unknown): OpenVikingProject {
   const item = workflowRecord(value, 'OpenViking project');
   if (item.schema_version !== 'evolve-openviking-project/1.0' || !isRepositoryId(item.project_id)) {
@@ -43,6 +53,7 @@ export function validateProject(value: unknown): OpenVikingProject {
   }
   return { schema_version: item.schema_version, project_id: item.project_id, account_id, user_id,
     root_uri: item.root_uri,
+    ...(item.skills_root === undefined ? {} : { skills_root: parseSkillsRoot(item.skills_root) }),
     ...(item.evolution_policy === undefined ? {} : { evolution_policy: workflowPath(requireText(item.evolution_policy, 'evolution policy')) }),
     enabled: item.enabled !== false, failure_policy: item.failure_policy === 'fail' ? 'fail' : 'local' };
 }

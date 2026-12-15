@@ -356,11 +356,12 @@ export function findWorkflowPackageTree(
   packageName: string,
   isStep: boolean,
   legacy = false,
+  selectedRoot?: ProjectSkillRoot,
 ) {
   const suffix = isStep
     ? (legacy ? 'maestro/steps/' : 'ew-orchestrate/steps/') + packageName
     : packageName;
-  for (const skillRoot of projectSkillRoots) {
+  for (const skillRoot of selectedRoot ? [selectedRoot] : projectSkillRoots) {
     const packagePath = `${skillRoot}/${suffix}`;
     const tree = findTreeMember(root, commit, packagePath);
     if (tree?.type === 'tree') return { packagePath, tree };
@@ -379,7 +380,7 @@ function parseProfileTags(value: unknown): string[] | undefined {
   return undefined;
 }
 
-export function bindWorkflowSkill(root: string, command: string, commit?: string): WorkflowSkill {
+export function bindWorkflowSkill(root: string, command: string, commit?: string, selectedRoot?: ProjectSkillRoot): WorkflowSkill {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(command) || (commit !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) {
     throw new InputError('Invalid Skill command or Git commit');
   }
@@ -393,10 +394,10 @@ export function bindWorkflowSkill(root: string, command: string, commit?: string
     catch (error) { if (bindingMode === 'git') throw error; }
   }
   let matched = commit && bindingMode !== 'local'
-    ? findWorkflowPackageTree(root, commit, isStep ? name : expectedId, isStep) : undefined;
+    ? findWorkflowPackageTree(root, commit, isStep ? name : expectedId, isStep, false, selectedRoot) : undefined;
   const oldName = historicalWorkflowName(expectedId);
   if (!matched && commit && bindingMode !== 'local' && oldName) {
-    matched = findWorkflowPackageTree(root, commit, oldName, isStep, true);
+    matched = findWorkflowPackageTree(root, commit, oldName, isStep, true, selectedRoot);
   }
   if (!matched && bindingMode !== 'git') {
     const suffix = isStep ? 'ew-orchestrate/steps/' + name : expectedId;
@@ -409,7 +410,7 @@ export function bindWorkflowSkill(root: string, command: string, commit?: string
     }
   }
   if (!matched || !commit) {
-    const fallbackPath = isStep ? 'skills/ew-orchestrate/steps/' + name : 'skills/' + expectedId;
+    const fallbackPath = (selectedRoot ?? 'skills') + '/' + (isStep ? 'ew-orchestrate/steps/' + name : expectedId);
     throw new InputError('Workflow package is unavailable: ' + fallbackPath);
   }
   const { packagePath, tree } = matched;

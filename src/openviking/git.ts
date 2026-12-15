@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InputError, removeTempPath } from '../common.js';
-import { isProjectSkillPath, projectSkillRoots, workflowHead, workflowPath } from '../workflow-skills.js';
+import { isProjectSkillPath, workflowHead, workflowPath } from '../workflow-skills.js';
+import { readProject, skillPathspecs } from './config.js';
 import { assetPath, sha256 } from './assets.js';
 import type { AssetFile } from './types.js';
 
@@ -39,7 +40,7 @@ function readBlobsBatch(root: string, oids: string[]): Buffer[] {
 export function skillAssets(root: string, commit: string) {
   const files: AssetFile[] = [];
   const bytes = new Map<string, Buffer>();
-  const roots = projectSkillRoots.map(skillRoot => skillRoot + '/');
+  const roots = skillPathspecs(readProject(root)?.skills_root);
   const entries: Array<{ path: string; mode: AssetFile['mode']; oid: string }> = [];
   for (const record of gitBytes(root, ['ls-tree', '-r', '-z', commit, '--', ...roots]).toString('utf8').split('\0').filter(Boolean)) {
     const match = /^(100644|100755) blob ([a-f0-9]+)\t(.+)$/.exec(record);
@@ -64,7 +65,7 @@ export function assertCleanIndex(root: string) {
   if (!/^GIT_AUTHOR_IDENT=.+/m.test(vars)) gitText(root, ['var', 'GIT_AUTHOR_IDENT']);
   if (!/^GIT_COMMITTER_IDENT=.+/m.test(vars)) gitText(root, ['var', 'GIT_COMMITTER_IDENT']);
 }
-export function assertManagedClean(root: string, paths: string[] = projectSkillRoots.map(skillRoot => skillRoot + '/')) {
+export function assertManagedClean(root: string, paths: string[] = skillPathspecs(readProject(root)?.skills_root)) {
   assertCleanIndex(root);
   if (paths.length && gitText(root, ['status', '--porcelain', '--untracked-files=all', '--', ...paths])) {
     throw new InputError('OPENVIKING_MANAGED_DIRTY');

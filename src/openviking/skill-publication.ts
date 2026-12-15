@@ -181,18 +181,17 @@ function rebindStuckPreparingSessions(root: string, projectId: string, baseRelea
   if (!existsSync(workflowDbPath(root))) return [];
   const store = new WorkflowStore(root);
   try {
-    const rebound = store.rebindPreparingAssets(projectId, baseRelease, nextRelease);
-    for (const item of rebound) {
-      const preparePath = join(root, '.agent-memory', 'openviking', 'jobs', item.session_id, 'prepare.json');
-      if (!existsSync(preparePath)) continue;
-      try {
-        const job = JSON.parse(readFileSync(preparePath, 'utf8')) as { skill_commit?: string };
-        if (!job.skill_commit) rmSync(preparePath, { force: true, ...RM_RETRY_OPTIONS });
-      } catch {
-        rmSync(preparePath, { force: true, ...RM_RETRY_OPTIONS });
+    return store.rebindPreparingAssets(projectId, baseRelease, nextRelease, id => {
+      const folder = join(root, '.agent-memory', 'openviking', 'jobs', id);
+      if (existsSync(join(folder, 'lock.json'))) return false;
+      const path = join(folder, 'prepare.json');
+      if (existsSync(path)) {
+        const job = JSON.parse(readFileSync(path, 'utf8')) as { skill_commit?: string; release_id: string };
+        if (job.skill_commit || job.release_id !== baseRelease) return false;
+        rmSync(path, { force: true, ...RM_RETRY_OPTIONS });
       }
-    }
-    return rebound;
+      return true;
+    });
   } finally {
     store.close();
   }
@@ -201,7 +200,8 @@ function rebindStuckPreparingSessions(root: string, projectId: string, baseRelea
 function verifyPolicyBaseline(root: string, project: OpenVikingProject): void {
   if (!project.evolution_policy) return;
   const policy = readPolicy(root, project.evolution_policy);
-  const files = [project.evolution_policy, ...policy.targets.flatMap(target => [target.entry, target.runner, target.scenarios])];
+  const targets = policy.targets.filter(target => !project.skills_root || target.entry.startsWith(project.skills_root + '/'));
+  const files = [project.evolution_policy, ...targets.flatMap(target => [target.entry, target.runner, target.scenarios])];
   requireCommittedPolicyFiles(root, files);
 }
 
@@ -209,7 +209,7 @@ function validateLocalSkillBaseline(root: string, commit: string, remoteSkillCou
   const local = skillAssets(root, commit);
   const roots = collectSkillRoots(local.files);
   if (roots.length > 1) {
-    throw new InputError('OPENVIKING_MULTIPLE_SKILL_ROOTS: ' + roots.join(', '));
+    throw new InputError('OPENVIKING_MULTIPLE_SKILL_ROOTS: ' + roots.join(', ') + ' (select one with evolve openviking config --skills-root <path>)');
   }
   if (!local.files.length && remoteSkillCount > 0) {
     throw new InputError('OPENVIKING_SKILLS_EMPTY: refusing to publish empty Skill baseline');
