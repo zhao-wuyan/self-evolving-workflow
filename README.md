@@ -46,7 +46,7 @@ omp plugin install 'https://github.com/zhao-wuyan/self-evolving-workflow/release
 
 ### 日常与进阶
 
-- **项目 Wiki 审批**。Agent 通过 `evolve_workflow` 调用 `kb propose <file.json> --evidence <来源>` 暂存提案，用 `kb changes [变更 ID]` 查看变更前后的内容。`kb apply <完整变更 ID>` 只在 OMP 主会话展示预览并请求确认。取消后提案保留，原文已变动时需重新审阅。
+- **项目 Wiki 审批**。Agent 通过 `evolve_workflow` 调用 `kb propose <file.json> --evidence <来源>` 暂存提案，用 `kb changes [变更 ID]` 查看变更前后的内容。`kb apply <完整变更 ID>` 只在 OMP 主会话请求确认。支持表单的 OMP 会先展示正文或改动段落，下方可核对完整原文和来源。默认取消，选择「确认写入项目 Wiki」并提交才会写入。旧版使用确认框。取消后提案保留，原文已变动时需重新审阅。
 
 - **纯本地 vs OpenViking**：不连 OpenViking 直接跑 `/evolve-init` 后提交 Git 即可；需要跨机同步时先[配置 OpenViking](docs/openviking-integration-plan.md#可拔插后端与故障策略)，再跑 `/evolve-init openviking`（自动复用已有目录，不上传 `.evolve/agents/`）。
 - **知识收尾与同步**：收尾执行 `kb harvest session <Session ID> --project <项目标识>` 与 `kb candidates show`（未配独立 HTTP 模型时自动复用 OMP 的 `memory` 角色）；Wiki 发布后若提示 `openviking_sync`，可预览并 `openviking knowledge publish --approval <哈希>`。

@@ -1053,6 +1053,40 @@ test('OMP Wiki review stages project changes and applies only the exact preview 
   assert.deepEqual(await kb('apply', id), { status: 'applied', id });
 });
 
+test('OMP Wiki 表单先显示正文并转义原文，只有明确选择当前提案才写入', async t => {
+  const f = fixture('evolve-omp-wiki-form-');
+  t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
+  const h = harness(f.root);
+  await h.event('session_start');
+  const entry = 'entries/omp-form';
+  const target = join(f.root, 'wiki', `${entry}.md`);
+  const body = '**先检查** `report_no`。\n</pre><input name="approve" checked><svg></svg>';
+  f.write('draft.json', JSON.stringify({ operation: 'create', entry, mode: 'reference', title: 'A & B', body }));
+  const change = f.agent('kb', 'propose', 'draft.json', '--evidence', 'fixture:omp-form');
+  const apply = () => h.call('workflow', { argv: ['kb', 'apply', change.id] });
+  h.ctx.hasUI = true;
+  let answer;
+  h.ctx.ui = {
+    async formDialog(html) {
+      assert.match(html, /新建 · A &amp; B/);
+      assert.match(html, /<strong>先检查<\/strong> <code>report_no<\/code>/);
+      assert.ok(html.indexOf('先检查') < html.indexOf('fixture:omp-form'));
+      assert.match(html, /&lt;input name="approve" checked&gt;/);
+      assert.doesNotMatch(html, /<svg>|<input[^>]*checked/);
+      assert.match(html, /<select name="approve"><option value="cancel" selected>/);
+      assert.ok(html.includes(`<option value="${change.id}">确认写入项目 Wiki</option>`));
+      return answer;
+    },
+  };
+  for (answer of [undefined, { data: {} }, { data: { approve: 'cancel' } }, { data: { approve: 'other' } }, { data: { approve: change.id }, timedOut: true }]) {
+    assert.equal((await apply()).status, 'cancelled');
+    assert.equal(existsSync(target), false);
+  }
+  answer = { data: { approve: change.id } };
+  assert.equal((await apply()).exit_code, 0);
+  assert.equal(readFileSync(target, 'utf8'), change.after);
+});
+
 test('OMP Wiki approval expires on session switch and rejects a changed baseline', async t => {
   const f = fixture('evolve-omp-wiki-update-');
   t.after(async () => { await closeHarnesses(f.root); f.cleanup(); });
@@ -1072,10 +1106,12 @@ test('OMP Wiki approval expires on session switch and rejects a changed baseline
   };
   await assert.rejects(apply(), /session or branch transition/);
   assert.equal(readFileSync(target, 'utf8'), original);
-  h.ctx.ui.confirm = async () => {
+  h.ctx.ui.formDialog = async html => {
+    assert.match(html, /更新后[\s\S]*Proposed text[\s\S]*更新前[\s\S]*Original text/);
+    assert.ok(html.includes(original.replace(/\r?\n/g, '<br>')));
     f.write('other.json', JSON.stringify({ operation: 'update', entry, body: 'Concurrent edit' }));
     f.agent('kb', 'apply', f.agent('kb', 'propose', 'other.json', '--evidence', 'fixture:concurrent').id);
-    return true;
+    return { data: { approve: id } };
   };
   const stale = await apply();
   assert.equal(stale.isError, true);

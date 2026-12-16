@@ -11,6 +11,7 @@ import { knowledgeToolDefinitions, prepareKnowledgeTool } from '../workflow-know
 import { WorkflowStore } from '../workflow-runtime.js';
 import { Wiki } from '../wiki.js';
 import { listWikiChanges } from '../wiki-change.js';
+import { confirmWikiChange } from './wiki-review.js';
 import { runBundledWikiApply, runBundledWorkflow } from './cli-bridge.js';
 import type { KnowledgeSourceBinding, OmpContext, OmpExtensionApi, OmpInvocationContext, OmpToolResult, RunBinding } from './contract.js';
 
@@ -250,10 +251,7 @@ export default function ompExtension(api: OmpExtensionApi) {
         const [change] = listWikiChanges(new Wiki(context.root), { id: argv[2] });
         if (!change) throw new InputError('Wiki change not found in the current project');
         if (change.state !== 'pending') return toolResult({ status: change.state, id: change.id });
-        ctx.ui.notify(`变更前\n${change.before ?? '（新建）'}\n变更后\n${change.after}`, 'info');
-        const message = [context.root, `${change.operation} ${change.entry}`, change.id,
-          ...(change.review ? [change.review.relationship] : [])].join('\n');
-        if (!await ctx.ui.confirm('确认将这项变更写入项目 Wiki？', message)) return toolResult({ status: 'cancelled' });
+        if (!await confirmWikiChange(ctx.ui, context.root, change, signal)) return toolResult({ status: 'cancelled' });
         guard();
         result = await runBundledWikiApply(context.root, change.id, signal);
       } else {
