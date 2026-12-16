@@ -341,6 +341,35 @@ test('未配置、禁用与隔离 scope 的本地写入不提供上传下一步'
   assert.equal((await localCalls(server)).length, configuredCalls, '本地写入不得触网');
 });
 
+test('Wiki 独立发布仅忽略审批基线的 LF / CRLF 差异，保留预览和发布原文', async t => {
+  const server = await protocol(t);
+  const f = projectFixture(t, server, { minimalSkills: true });
+  const wiki = new Wiki(f.root);
+  const original = approve(wiki, 'entries/eol', 'First line.\r\nSecond line.');
+  const fork = approve(wiki, 'entries/eol-fork', 'Keep this spacing.');
+  await seed(f);
+
+  const lf = original.after.replaceAll('\r\n', '\n');
+  assert.notEqual(lf, original.after);
+  f.write(`wiki/${original.entry}.md`, lf);
+  const change = proposeWikiChange(wiki, { operation: 'update', entry: original.entry, body: 'Updated.\r\nNext line.' }, ['fixture:local']);
+  applyWikiChange(wiki, change.id);
+  const preview = f.evolve('openviking', 'knowledge', 'preview', original.entry);
+  assert.equal(preview.wiki[0].before, original.after);
+  assert.equal(preview.wiki[0].after, change.after);
+  const published = f.evolve('openviking', 'knowledge', 'publish', '--approval', preview.approval);
+  const release = await loadRelease(f.client, f.project, published.release_id);
+  const entry = release.wiki.find(item => item.entry === original.entry);
+  assert.equal(entry.approval.id, change.id);
+  const file = release.files.find(item => item.path === entry.path);
+  assert.deepEqual(await downloadAsset(f.client, f.project, file), Buffer.from(change.after));
+
+  f.write(`wiki/${fork.entry}.md`, fork.after.replace('spacing.', 'spacing.  ').replaceAll('\n', '\r\n'));
+  f.evolve('kb', 'update', fork.entry, 'Divergent edit.', '--apply', '--evidence', 'fixture:local');
+  assert.throws(() => f.evolve('openviking', 'knowledge', 'preview', fork.entry), /OPENVIKING_PUBLICATION_CONFLICT: entries\/eol-fork/);
+  assert.equal(await remoteHead(f), published.release_id);
+});
+
 test('Session 自动收尾拒绝基于本机 A 的审批 C 覆盖已固定的远端 B', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { minimalSkills: true });
@@ -378,7 +407,7 @@ test('Session 自动收尾拒绝基于本机 A 的审批 C 覆盖已固定的远
   assert.equal((await localCalls(server)).slice(calls).filter(isWrite).length, 0);
 });
 
-test('Session 自动收尾发布从远端基线延伸的多步审批和首次发布的 Wiki', async t => {
+test('Session 自动收尾跨 LF / CRLF 追溯多步审批并发布首次审批的 Wiki', async t => {
   const server = await protocol(t);
   const f = projectFixture(t, server, { minimalSkills: true });
   commitWikiOnlyPolicy(f);
@@ -387,9 +416,15 @@ test('Session 自动收尾发布从远端基线延伸的多步审批和首次发
 
   const session = 'approved-wiki-chain';
   f.open(session, 'sample');
+  const path = `wiki/${original.entry}.md`;
+  f.write(path, original.after.replaceAll('\n', '\r\n'));
   const intermediate = f.evolve('kb', 'update', original.entry, 'Intermediate deployment rule.', '--apply', '--evidence', 'fixture:intermediate');
+  assert.notEqual(intermediate.before, original.after);
+  assert.equal(intermediate.before.replaceAll('\r\n', '\n'), original.after);
+  f.write(path, intermediate.after.replaceAll('\n', '\r\n'));
   const latest = f.evolve('kb', 'update', original.entry, 'Final deployment rule.', '--apply', '--evidence', 'fixture:final');
-  assert.equal(latest.before, intermediate.after);
+  assert.notEqual(latest.before, intermediate.after);
+  assert.equal(latest.before.replaceAll('\r\n', '\n'), intermediate.after);
   assert.notEqual(latest.before, original.after);
   const first = approve(new Wiki(f.root), 'entries/session-first', 'A newly approved deployment rule.');
   completeSample(f, session);
