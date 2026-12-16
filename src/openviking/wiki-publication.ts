@@ -121,10 +121,7 @@ export async function previewWikiPublication(root: string, entries: readonly str
     const file = base.files.find(file => file.path === original?.path);
     const resultHash = local.consumed[entry].result_sha256;
     if (file?.sha256 === resultHash && original?.approval.id === item.approval.id) continue;
-    const payload = approvalPayload(item.approval, entry);
-    checkBaseline(root, entry, file?.sha256 ?? null, {
-      baseline_sha256: payload.before === null ? null : sha256(payload.before), result_sha256: resultHash,
-    });
+    checkBaseline(root, entry, original?.approval, approvalPayload(item.approval, entry));
     const before = file ? (await downloadAsset(client, project, file)).toString('utf8') : null;
     selected.push({ entry, approval: item.approval, before });
   }

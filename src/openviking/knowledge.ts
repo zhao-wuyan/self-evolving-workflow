@@ -44,27 +44,42 @@ export function sourceWikiHashes(root: string) {
   return Object.fromEntries(readWikiPages(root, true).map(page => [page.id, sha256(readFileSync(join(root, page.path)))]));
 }
 
-interface WikiApprovalEdge { baseline_sha256: string | null; result_sha256: string }
+interface WikiApprovalEdge { before: string | null; after: string }
 interface WikiHistoryEdge extends WikiApprovalEdge { state: 'pending' | 'applying' | 'applied' }
 
+// 仅在追溯审批基线时忽略检出造成的换行差异，文件和审批凭证仍按原始字节校验。
+function baselineText(content: string) {
+  return content.replaceAll('\r\n', '\n');
+}
+
 export function checkBaseline(
-  root: string, entry: string, baseline: string | null, approval: WikiApprovalEdge,
+  root: string, entry: string, remote: WikiApproval | undefined, approval: WikiApprovalEdge,
   changes?: readonly WikiHistoryEdge[],
 ) {
-  // 无远端条目时允许首次发布；正文相同或直接基于远端时无需查找历史。
-  if (baseline === null || baseline === approval.result_sha256 || baseline === approval.baseline_sha256) return;
-  // 连续本地审批必须经已应用的变更追溯到远端正文，而非 Session 开始时的本机正文。
-  changes ??= listWikiChanges(new Wiki(root), { entry });
-  const pending = [approval.baseline_sha256];
-  const seen = new Set<string>();
+  if (!remote) return;
+  // validateManifest 已核对远端审批的 after 与文件 SHA-256。
+  const { after }: WikiApprovalEdge = JSON.parse(remote.payload_json);
+  const baseline = baselineText(after);
+  if (baseline === baselineText(approval.after)) return;
+  const pending = approval.before === null ? [] : [baselineText(approval.before)];
+  if (pending[0] === baseline) return;
+
+  // 只沿已应用的变更回溯；同一正文可能由多条审批路径产生。
+  const parents = new Map<string, string[]>();
+  for (const change of changes ?? listWikiChanges(new Wiki(root), { entry })) {
+    if (change.state !== 'applied' || change.before === null) continue;
+    const result = baselineText(change.after);
+    const previous = parents.get(result) ?? [];
+    previous.push(baselineText(change.before));
+    parents.set(result, previous);
+  }
   while (pending.length) {
-    const hash = pending.pop();
-    if (hash === baseline) return;
-    if (hash == null || seen.has(hash)) continue;
-    seen.add(hash);
-    for (const change of changes) {
-      if (change.state === 'applied' && change.result_sha256 === hash) pending.push(change.baseline_sha256);
-    }
+    const result = pending.pop()!;
+    if (result === baseline) return;
+    const previous = parents.get(result);
+    if (!previous) continue;
+    parents.delete(result);
+    pending.push(...previous);
   }
   throw new InputError('OPENVIKING_PUBLICATION_CONFLICT: ' + entry + '; review the remote Wiki and approve changes from its current baseline');
 }
@@ -104,7 +119,7 @@ export function exportWiki(root: string, base?: ProjectManifest, initial?: Recor
       ...(applied.candidate ? { candidate: applied.candidate } : {}), ...(applied.review ? { review: applied.review } : {}) };
     const payload_json = JSON.stringify(payload);
     if (sha256(payload_json) !== applied.id) throw new InputError('OPENVIKING_WIKI_UNAPPROVED');
-    checkBaseline(root, page.id, originalFile?.sha256 ?? null, applied, changes);
+    checkBaseline(root, page.id, original?.approval, applied, changes);
     const approval: WikiApproval = { id: applied.id, payload_json };
     entries.set(page.id, { entry: page.id, path: page.path, approval }); bodies.set(page.path, bytes);
     consumed[page.id] = { change_id: applied.id, result_sha256: hash };
