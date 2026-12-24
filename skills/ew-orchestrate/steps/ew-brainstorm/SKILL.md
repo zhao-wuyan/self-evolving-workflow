@@ -1,6 +1,6 @@
 ---
 name: ew-brainstorm
-description: Explore a problem space and produce bounded options for the Evolve chain
+description: "【头脑风暴探索：梳理问题空间并产出有界备选方案】Explore a problem space and produce bounded options for the Evolve chain"
 argument-hint: '<intent> [--from <artifact-alias>] [-y]'
 wiki_categories: [arch, learning]
 search_profile:

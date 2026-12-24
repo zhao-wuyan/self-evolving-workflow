@@ -1,6 +1,6 @@
 ---
 name: ew-verify
-description: Independently verify current-execution requirement coverage, behavioral correctness, and anti-pattern risk against current-plan
+description: "【独立实现核验：对照计划核查需求覆盖、行为正确性与反模式风险】Independently verify current-execution requirement coverage, behavioral correctness, and anti-pattern risk against current-plan"
 argument-hint: '[scope] [--strict] [--skip-tests] [--skip-antipattern] [--visual]'
 wiki_categories: [review, coding]
 search_profile:

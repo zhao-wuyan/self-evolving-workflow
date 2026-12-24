@@ -1,6 +1,6 @@
 ---
 name: ew-openviking
-description: "指导 Evolve 与 OpenViking 共存时的知识存放、检索、跨项目经验积累和项目资产同步。用户提到 OpenViking、全局知识、领域经验、memories、personal-experience、资料入库或同步发布时使用；补充 Evolve 规则，不替代 OpenViking 官方 Skills。"
+description: "【OpenViking 协同：跨项目知识存取、经验积累与资产同步】指导 Evolve 与 OpenViking 共存时的知识存放、检索、跨项目经验积累和项目资产同步。用户提到 OpenViking、全局知识、领域经验、memories、personal-experience、资料入库或同步发布时使用；补充 Evolve 规则，不替代 OpenViking 官方 Skills。"
 argument-hint: "[存哪里 | 查经验 | 积累经验 | 同步项目知识 | 排查配置]"
 session-mode: none
 version: 0.1.0

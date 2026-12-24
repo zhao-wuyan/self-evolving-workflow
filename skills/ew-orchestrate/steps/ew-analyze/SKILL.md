@@ -4,7 +4,7 @@ wiki_categories: [arch]
 search_profile:
   wiki: [constraints, references]
   memory: [correction, error, verified_fix]
-description: Perform multi-dimensional analysis of a topic or existing implementation, producing findings and a risk-matrix consumable by plan
+description: "【多维深度分析：输出调研结论与风险矩阵供规划使用】Perform multi-dimensional analysis of a topic or existing implementation, producing findings and a risk-matrix consumable by plan"
 argument-hint: '[topic] [-y] [-q] [-c] [--from <artifact-alias>] [--gaps [ISS-ID]]'
 required_links:
   - references/prepare.md

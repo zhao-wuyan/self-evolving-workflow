@@ -1,6 +1,6 @@
 ---
 name: ew-review
-description: Review a change or artifact inside the Evolve chain and produce typed findings
+description: "【受控代码与产物审查：在工作流链内输出结构化审查发现】Review a change or artifact inside the Evolve chain and produce typed findings"
 argument-hint: '<target> [--tier quick] [--visual] [-y]'
 wiki_categories: [review, coding]
 search_profile:

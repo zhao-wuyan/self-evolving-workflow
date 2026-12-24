@@ -1,6 +1,6 @@
 ---
 name: ew-blueprint
-description: Generate a formal specification package (Product Brief, PRD, Architecture, Epics) through a 6-phase document chain
+description: "【正式规格蓝图：六阶段生成产品简报、PRD、架构与史诗文档链】Generate a formal specification package (Product Brief, PRD, Architecture, Epics) through a 6-phase document chain"
 argument-hint: '<idea|@file> [-y] [-c] [--from <alias>]'
 wiki_categories: [arch, review]
 search_profile:

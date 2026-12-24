@@ -1,6 +1,6 @@
 ---
 name: ew-companion
-description: Execute and verify one bounded edit or state-changing task in an Evolve Run without multi-step decomposition.
+description: "【单步伴随执行：免多步拆解直接完成并验证单次受控修改】Execute and verify one bounded edit or state-changing task in an Evolve Run without multi-step decomposition."
 argument-hint: '<intent> [--from <alias>]'
 wiki_categories: [coding]
 search_profile:

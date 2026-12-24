@@ -1,6 +1,6 @@
 ---
 name: ew-init
-description: Initialize and onboard a greenfield, brownfield, or legacy Maestro project into Evolve (CodeGraph, Wiki, and context packaging)
+description: "【项目初始化接入：引导新建、存量或旧版项目接入 CodeGraph 与 Wiki】Initialize and onboard a greenfield, brownfield, or legacy Maestro project into Evolve (CodeGraph, Wiki, and context packaging)"
 argument-hint: '[-y] [--refresh] [--visual] [--from <alias>] [<idea|@file>]'
 wiki_categories: [arch, coding]
 search_profile:

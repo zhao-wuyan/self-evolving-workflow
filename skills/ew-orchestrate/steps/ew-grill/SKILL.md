@@ -1,6 +1,6 @@
 ---
 name: ew-grill
-description: Socratic codebase-grounded pressure test of a plan, idea, or requirement to surface contradictions and terminology collisions
+description: "【方案拷问压测：基于代码库苏格拉底式深挖矛盾与术语冲突】Socratic codebase-grounded pressure test of a plan, idea, or requirement to surface contradictions and terminology collisions"
 argument-hint: '<topic|plan> [-y] [-c] [--from <alias>] [--depth shallow|standard|deep]'
 wiki_categories: [arch, review]
 search_profile:

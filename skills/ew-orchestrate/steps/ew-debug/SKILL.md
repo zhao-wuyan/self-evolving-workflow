@@ -1,6 +1,6 @@
 ---
 name: ew-debug
-description: Scientific root-cause isolation inside the Evolve chain — reproduction, hypothesis testing, backward tracing, and fix directions
+description: "【科学排错定位：复现问题、假设验证、逆向追踪与修复方向】Scientific root-cause isolation inside the Evolve chain — reproduction, hypothesis testing, backward tracing, and fix directions"
 argument-hint: '[issue] [-c] [--from-test <scope>] [--parallel]'
 wiki_categories: [debug, coding]
 search_profile:

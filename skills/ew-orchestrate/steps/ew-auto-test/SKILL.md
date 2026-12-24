@@ -1,6 +1,6 @@
 ---
 name: ew-auto-test
-description: Layered automated test generation and execution pipeline (L0-L3) with RED-GREEN integrity and bounded convergence
+description: "【分层自动化测试：L0-L3 测试生成、RED-GREEN 闭环与有界收敛】Layered automated test generation and execution pipeline (L0-L3) with RED-GREEN integrity and bounded convergence"
 argument-hint: '[scope] [-y] [-c] [--max-iter N] [--layer L0|L1|L2|L3] [--dry-run] [--re-run]'
 wiki_categories: [test, coding]
 search_profile:

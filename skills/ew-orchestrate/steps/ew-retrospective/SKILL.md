@@ -1,6 +1,6 @@
 ---
 name: ew-retrospective
-description: Post-execution retrospective across four independent lenses (technical, process, quality, decision) routing distilled insights
+description: "【执行后四维复盘：从技术、流程、质量与决策视角提炼改进洞见】Post-execution retrospective across four independent lenses (technical, process, quality, decision) routing distilled insights"
 argument-hint: '[session|run] [--lens technical|process|quality|decision] [--no-route] [--compare <run>] [--visual] [-y]'
 wiki_categories: [learning, arch]
 search_profile:

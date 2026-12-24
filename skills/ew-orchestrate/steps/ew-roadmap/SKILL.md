@@ -1,6 +1,6 @@
 ---
 name: ew-roadmap
-description: Decompose multi-release or broad requirements into a valid Session DAG with scope, success criteria, and dependency edges
+description: "【多阶段路线图规划：将大型需求拆分为带依赖与验收标准的会话 DAG】Decompose multi-release or broad requirements into a valid Session DAG with scope, success criteria, and dependency edges"
 argument-hint: '<requirement> [-y] [-c] [-m progressive|direct|auto] [--from <alias>] [--revise [instructions]] [--review]'
 wiki_categories: [arch]
 search_profile:

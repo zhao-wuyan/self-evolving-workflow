@@ -1,6 +1,6 @@
 ---
 name: ew-test
-description: Run conversational UAT, smoke checks, coverage verification, and optional browser acceptance on verified deliverables
+description: "【交付验收测试：执行对话式 UAT、冒烟检查、覆盖率与可选浏览器验收】Run conversational UAT, smoke checks, coverage verification, and optional browser acceptance on verified deliverables"
 argument-hint: '[scope] [-y] [--smoke] [--auto-fix] [--frontend-verify]'
 wiki_categories: [test, review]
 search_profile:
