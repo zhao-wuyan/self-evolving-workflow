@@ -1,0 +1,26 @@
+src/panel/api-router.ts
+  h_7f727d5a3fe0e5 32
+src/panel/context.ts
+  h_7f727d5a3fe0e5 145,191,193-201,205-209
+src/panel/external-watcher.ts
+  h_7f727d5a3fe0e5 1-683
+src/panel/http-server.ts
+  h_7f727d5a3fe0e5 12-16,29-30,179-188,191,195,200-210,215-222,279,283-287,303-317,360-361
+src/panel/index.ts
+  h_7f727d5a3fe0e5 36-47
+src/panel/session-service.ts
+  h_7f727d5a3fe0e5 2,21,24,57-64,74-75,112-118,120
+test/panel-external-watcher.test.mjs
+  h_7f727d5a3fe0e5 1-444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "39d1fca66cfa90d25fb0e7f71e03bdf2978ef0d6",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
