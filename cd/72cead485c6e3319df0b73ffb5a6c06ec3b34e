@@ -1,0 +1,44 @@
+skills/ew-openviking/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-analyze/SKILL.md
+  h_7f727d5a3fe0e5 7
+skills/ew-orchestrate/steps/ew-auto-test/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-blueprint/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-brainstorm/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-companion/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-debug/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-execute/SKILL.md
+  h_7f727d5a3fe0e5 7
+skills/ew-orchestrate/steps/ew-grill/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-init/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-plan/SKILL.md
+  h_7f727d5a3fe0e5 7
+skills/ew-orchestrate/steps/ew-retrospective/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-review/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-roadmap/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-test/SKILL.md
+  h_7f727d5a3fe0e5 3
+skills/ew-orchestrate/steps/ew-verify/SKILL.md
+  h_7f727d5a3fe0e5 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cd72cead485c6e3319df0b73ffb5a6c06ec3b34e",
+  "prompts": {},
+  "humans": {
+    "h_7f727d5a3fe0e5": {
+      "author": "诏无言 <59789646+zhao-wuyan@users.noreply.github.com>"
+    }
+  }
+}
