@@ -9,6 +9,11 @@ import {
   PANEL_API_VERSION,
 } from './api-router.js';
 import type { PanelServerOptions } from './context.js';
+import {
+  categoriesForPanelMutationPath,
+  categoriesForStudioAction,
+  PanelExternalStateWatcher,
+} from './external-watcher.js';
 import { createPanelServices, type PanelServices } from './index.js';
 
 export { PANEL_API_CAPABILITIES, PANEL_API_VERSION };
@@ -21,6 +26,8 @@ export interface PanelHttpServerOptions extends PanelServerOptions {
   html?: string;
   htmlPath?: string;
   services?: PanelServices;
+  externalWatcherDebounceMs?: number;
+  externalWatcherCooldownMs?: number;
 }
 
 export interface PanelHttpServerHandle {
@@ -169,22 +176,50 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
   let activeUrl = `http://${bindHost === '::1' ? '[::1]' : bindHost}:${requestedPort}`;
   let activePort = requestedPort;
 
+  const removeSseClient = (client: ServerResponse) => {
+    const timer = sseClients.get(client);
+    if (timer === undefined) return;
+    clearInterval(timer);
+    sseClients.delete(client);
+    if (sseClients.size === 0) {
+      externalWatcher.stop();
+    }
+  };
+
   const broadcastEvent = (eventName: string, data: unknown) => {
     const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const [client, timer] of [...sseClients.entries()]) {
+    for (const [client] of [...sseClients.entries()]) {
       try {
         client.write(payload);
       } catch {
-        clearInterval(timer);
-        sseClients.delete(client);
+        removeSseClient(client);
       }
     }
   };
 
+  const externalWatcher = new PanelExternalStateWatcher(services.manager.getRoot(), {
+    debounceMs: options.externalWatcherDebounceMs,
+    selfWriteCooldownMs: options.externalWatcherCooldownMs,
+    onMutation: event => {
+      broadcastEvent('mutation', event);
+    },
+  });
+
+  const unsubscribeWorkspace = services.manager.onWorkspaceChange(nextRoot => {
+    externalWatcher.setWorkspace(nextRoot);
+  });
   const unsubscribeAgent = services.manager.getAgentManager().onEvent(event => {
     broadcastEvent('agent', event);
   });
   const unsubscribeStudio = services.studio.onEvent((eventName, data) => {
+    if (eventName === 'mutation' && data && typeof data === 'object') {
+      const payload = data as { action?: unknown; workspace?: unknown };
+      const ws = typeof payload.workspace === 'string' && payload.workspace
+        ? payload.workspace
+        : services.manager.getRoot();
+      const action = typeof payload.action === 'string' ? payload.action : undefined;
+      externalWatcher.recordSelfMutation(ws, categoriesForStudioAction(action));
+    }
     broadcastEvent(eventName, data);
   });
 
@@ -241,15 +276,15 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
           try {
             res.write(': keepalive\n\n');
           } catch {
-            clearInterval(timer);
-            sseClients.delete(res);
+            removeSseClient(res);
           }
         }, 25_000);
         sseClients.set(res, timer);
-        req.on('close', () => {
-          clearInterval(timer);
-          sseClients.delete(res);
-        });
+        externalWatcher.setWorkspace(services.manager.getRoot());
+        externalWatcher.start();
+        const cleanupClient = () => removeSseClient(res);
+        res.once('close', cleanupClient);
+        req.once('aborted', cleanupClient);
         return;
       }
 
@@ -258,14 +293,36 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
       }
 
       const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
+      const requestedWs = (typeof body?.workspace === 'string' && body.workspace.trim())
+        || qStr(url, 'workspace');
+      const workspaceBeforeDispatch = services.manager.getRoot();
+      let targetWorkspace = workspaceBeforeDispatch;
+      if (requestedWs && url.pathname !== '/api/v1/workspaces/select') {
+        try {
+          targetWorkspace = services.manager.resolveWorkspace(requestedWs);
+        } catch {
+          // Let dispatcher validate and return a 400 InputError
+          targetWorkspace = workspaceBeforeDispatch;
+        }
+      }
       const result = await dispatcher.dispatch({
         method: req.method,
         path: url.pathname,
         query: url,
         body,
+        ...(url.pathname !== '/api/v1/workspaces/select' && !requestedWs
+          ? { workspace: workspaceBeforeDispatch }
+          : {}),
       });
       if (result.status === 200 && result.mutated) {
-        broadcastEvent('mutation', { path: url.pathname, workspace: services.manager.getRoot() });
+        const mutatedWorkspace = url.pathname === '/api/v1/workspaces/select'
+          ? services.manager.getRoot()
+          : targetWorkspace;
+        externalWatcher.recordSelfMutation(
+          mutatedWorkspace,
+          categoriesForPanelMutationPath(url.pathname, body),
+        );
+        broadcastEvent('mutation', { path: url.pathname, workspace: mutatedWorkspace });
       }
       return json(res, result.status, result.data);
     } catch (error) {
@@ -308,6 +365,8 @@ export function createPanelServer(root: string, options: PanelHttpServerOptions 
     close: async () => {
       unsubscribeAgent();
       unsubscribeStudio();
+      unsubscribeWorkspace();
+      externalWatcher.close();
       for (const [client, timer] of sseClients.entries()) {
         clearInterval(timer);
         try {

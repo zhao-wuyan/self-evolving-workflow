@@ -384,6 +384,7 @@ let refreshSeq = 0;
 let prefetchGen = 0;
 let prefetchTimer = null;
 let sseMutationTimer = null;
+let ssePendingFromWatcher = false;
 let persistSnapshotTimer = null;
 let refreshFeedbackTimer = null;
 let wsSwitchFallbackTimer = null;
@@ -1706,6 +1707,7 @@ function beginWorkspaceSwitch(nextWs, opts = {}) {
     clearTimeout(sseMutationTimer);
     sseMutationTimer = null;
   }
+  ssePendingFromWatcher = false;
   const prevPath = getCurrentWsPath();
   const prevId = getCurrentWsId();
   if (prevPath) saveWorkspaceToMemory(prevPath, prevId);
@@ -1883,6 +1885,9 @@ window.orca.plugin.on('panel.event', (payload) => {
     return;
   }
   markDirtyForMutation(payload && payload.data);
+  if (payload && payload.data && payload.data.source === 'fs-watch') {
+    ssePendingFromWatcher = true;
+  }
   if (isInteractiveFormActive()) {
     state.sseRefreshPending = true;
     return;
@@ -1891,12 +1896,14 @@ window.orca.plugin.on('panel.event', (payload) => {
   if (sseMutationTimer) clearTimeout(sseMutationTimer);
   sseMutationTimer = setTimeout(() => {
     sseMutationTimer = null;
+    const fromWatcher = ssePendingFromWatcher;
+    ssePendingFromWatcher = false;
     if (isInteractiveFormActive()) {
       state.sseRefreshPending = true;
       return;
     }
     const now = Date.now();
-    if (now - state.lastLocalMutationAt < 1200 && state.lastRefreshFinishedAt >= state.lastLocalMutationAt) {
+    if (!fromWatcher && now - state.lastLocalMutationAt < 1200 && state.lastRefreshFinishedAt >= state.lastLocalMutationAt) {
       return;
     }
     void refreshAll(false);

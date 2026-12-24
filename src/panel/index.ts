@@ -34,6 +34,18 @@ export {
   type PanelApiDispatchResult,
 } from './api-router.js';
 export {
+  PanelExternalStateWatcher,
+  categoriesForPanelMutationPath,
+  categoriesForStudioAction,
+  classifyCodeGraphWatchFile,
+  classifyEvolveWatchFile,
+  isIgnoredExternalWatchPath,
+  normalizeWatchPath,
+  type ExternalMutationCategory,
+  type ExternalMutationEvent,
+  type PanelExternalWatcherOptions,
+} from './external-watcher.js';
+export {
   inspectWorkflowExecutionProgress,
   readLocalRunFile,
   readRunFileWithWorktreeFallback,

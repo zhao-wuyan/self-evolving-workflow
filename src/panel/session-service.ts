@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { InputError, NotFoundError, openDb, requireText } from '../common.js';
 import { resolveSafeProjectPath } from './context.js';
 import { harvestConversation } from '../closeout.js';
@@ -18,8 +18,10 @@ import type { AgentMode, AgentSessionStatus, WorktreeSpec } from '../orchestrato
 import {
   findRun,
   nativeCloseoutProject,
+  nextAction,
   readEvolveSessions,
   workflowDbPath,
+  workflowId,
 } from '../runtime/session-queries.js';
 import { createModelClient } from '../upstream/llm.js';
 import { WorkflowStore } from '../workflow-runtime.js';
@@ -53,6 +55,14 @@ function summarizeWorkflowSession(session: ReturnType<typeof readEvolveSessions>
   };
 }
 
+function buildWorkflowSessionStatus(session: ReturnType<typeof readEvolveSessions>[number]) {
+  return {
+    ...session,
+    orchestration_revision: session.revision,
+    continuation: nextAction(session),
+  };
+}
+
 export class PanelSessionService {
   constructor(private readonly manager: PanelContextManager) {}
 
@@ -61,18 +71,9 @@ export class PanelSessionService {
     const workflowRaw = readEvolveSessions(root);
     const workflowSummaries = workflowRaw.map(summarizeWorkflowSession);
 
-    let selectedWorkflow: PanelSessionsOverviewDto['workflow']['selected'];
     const targetId = options.selectedWorkflowId ?? workflowSummaries[0]?.id;
-    if (targetId && existsSync(workflowDbPath(root))) {
-      const store = new WorkflowStore(root);
-      try {
-        selectedWorkflow = store.status(targetId);
-      } catch {
-        selectedWorkflow = undefined;
-      } finally {
-        store.close();
-      }
-    }
+    const selectedSession = targetId ? workflowRaw.find(session => session.id === targetId) : undefined;
+    const selectedWorkflow = selectedSession ? buildWorkflowSessionStatus(selectedSession) : undefined;
 
     const agentMgr = this.manager.getAgentManager(root);
     const providers = agentMgr.listProviders();
@@ -109,12 +110,15 @@ export class PanelSessionService {
     if (!existsSync(workflowDbPath(root))) {
       throw new NotFoundError(`Workflow database not found for session: ${sessionId}`);
     }
-    const store = new WorkflowStore(root);
-    try {
-      return store.status(requireText(sessionId, 'Session ID'));
-    } finally {
-      store.close();
+    const id = requireText(sessionId, 'Session ID');
+    const session = readEvolveSessions(root, id)[0];
+    if (!session) {
+      if (existsSync(join(root, '.workflow', 'sessions', workflowId(id, 'Session ID')))) {
+        throw new InputError('Historical Session: use evolve session review or evolve kb harvest session to inspect pre-Evolve Sessions');
+      }
+      throw new InputError('Evolve Session not found: ' + id);
     }
+    return buildWorkflowSessionStatus(session);
   }
 
   readWorkflowArtifact(sessionId: string, artifactId: string, workspace?: string): PanelArtifactDto {

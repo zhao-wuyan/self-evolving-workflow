@@ -29,6 +29,7 @@ export const PANEL_API_CAPABILITIES = [
   'codegraph',
   'doctor',
   'events',
+  'external-mutation-events',
   'hook-jobs-dismiss',
   'candidates-dismiss',
   'studio-actions',

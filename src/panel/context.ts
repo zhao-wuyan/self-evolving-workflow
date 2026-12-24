@@ -142,6 +142,7 @@ export class PanelContextManager {
   private currentRoot: string;
   private readonly knownWorkspaces = new Map<string, string>();
   private readonly agentManagers = new Map<string, AgentManager>();
+  private readonly workspaceListeners = new Set<(nextRoot: string) => void>();
   private readonly allowSwitch: boolean;
 
   constructor(initialRoot: string, options: PanelServerOptions = {}) {
@@ -187,8 +188,23 @@ export class PanelContextManager {
 
   selectWorkspace(requestedRoot: string): string {
     const nextRoot = this.resolveWorkspace(requestedRoot);
+    const changed = nextRoot !== this.currentRoot;
     this.currentRoot = nextRoot;
+    if (changed) {
+      for (const listener of this.workspaceListeners) {
+        try {
+          listener(nextRoot);
+        } catch {
+          // isolate listener errors
+        }
+      }
+    }
     return nextRoot;
+  }
+
+  onWorkspaceChange(listener: (nextRoot: string) => void): () => void {
+    this.workspaceListeners.add(listener);
+    return () => this.workspaceListeners.delete(listener);
   }
 
   listWorkspaces(): PanelWorkspaceEntry[] {
