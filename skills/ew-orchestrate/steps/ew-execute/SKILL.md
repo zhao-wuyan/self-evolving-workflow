@@ -4,7 +4,7 @@ wiki_categories: [coding]
 search_profile:
   wiki: [constraints, references]
   memory: [error, correction, verified_fix]
-description: Implement code changes following the DAG and waves of current-plan, producing implementation results and a local smoke self-check
+description: "【按计划实施代码：依 DAG 波次落地变更并完成本地冒烟自检】Implement code changes following the DAG and waves of current-plan, producing implementation results and a local smoke self-check"
 argument-hint: '[scope] [-y] [--task TASK-ID] [--method agent|cli|auto] [--executor <tool>] [--auto-commit]'
 contract:
   consumes:

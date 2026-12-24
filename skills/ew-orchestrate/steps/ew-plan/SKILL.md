@@ -4,7 +4,7 @@ wiki_categories: [arch]
 search_profile:
   wiki: [constraints, references]
   memory: [work_method, error, retry]
-description: Decompose confirmed analysis or requirements into an executable DAG, waves, and collision-free tasks
+description: "【任务拆解规划：将确认需求拆分为可执行 DAG、波次与无冲突任务】Decompose confirmed analysis or requirements into an executable DAG, waves, and collision-free tasks"
 argument-hint: '[scope] [--from <alias>] [--gaps] [--tdd] [--revise [instructions]] [--dir <plan-dir>] [--check <plan-dir>] [-y]'
 contract:
   consumes:
